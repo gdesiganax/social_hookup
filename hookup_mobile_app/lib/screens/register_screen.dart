@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../services/api_service.dart';
 import 'authenticated_shell_screen.dart';
@@ -131,7 +131,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     Text(
                       'Join Hookup',
                       textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headline4,
+                      style: Theme.of(context).textTheme.headlineMedium,
                     ),
                     const SizedBox(height: 24),
                     TextFormField(
@@ -258,7 +258,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       children: <Widget>[
                         Expanded(
                           child: DropdownButtonFormField<String>(
-                            value: _gender,
+                            initialValue: _gender,
                             decoration: const InputDecoration(
                               labelText: 'Gender',
                               border: OutlineInputBorder(),
@@ -289,7 +289,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                         const SizedBox(width: 12),
                         Expanded(
                           child: DropdownButtonFormField<String>(
-                            value: _lookingFor,
+                            initialValue: _lookingFor,
                             decoration: const InputDecoration(
                               labelText: 'Looking for',
                               border: OutlineInputBorder(),

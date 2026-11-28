@@ -1,19 +1,28 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/user.dart';
 import '../services/api_service.dart';
+import '../models/transport_payment.dart';
 import '../services/payment_launcher.dart';
+import '../widgets/pay_transport_sheet.dart';
 import '../widgets/profile_status.dart';
+import '../widgets/shell_menu.dart';
+import 'transport_payments_screen.dart';
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({
     super.key,
     required this.user,
     required this.token,
+    this.openConversationRequest,
   });
 
   final User user;
   final String token;
+
+  /// Set by the shell when a notification asks to open a conversation; the
+  /// screen opens it, refreshes the wallet, and resets the value to null.
+  final ValueNotifier<int?>? openConversationRequest;
 
   @override
   State<MessagesScreen> createState() => _MessagesScreenState();
@@ -37,10 +46,50 @@ class _MessagesScreenState extends State<MessagesScreen> {
     super.initState();
     _conversationsFuture = _apiService.myConversations(widget.token);
     _walletFuture = _apiService.myWallet(widget.token);
+    widget.openConversationRequest?.addListener(_handleOpenRequest);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _handleOpenRequest());
+  }
+
+  Future<void> _handleOpenRequest() async {
+    final request = widget.openConversationRequest;
+    final conversationId = request?.value;
+    if (request == null || conversationId == null || !mounted) {
+      return;
+    }
+    request.value = null;
+    // Gifts and wallet notifications land here too: show fresh balances.
+    final conversations = _apiService.myConversations(widget.token);
+    setState(() {
+      _conversationsFuture = conversations;
+      _walletFuture = _apiService.myWallet(widget.token);
+    });
+    if (conversationId <= 0) {
+      setState(() {
+        _selectedConversation = null;
+        _messagesFuture = null;
+      });
+      return;
+    }
+    try {
+      final rows = await conversations;
+      if (!mounted) {
+        return;
+      }
+      final match = rows.cast<Map<String, dynamic>?>().firstWhere(
+            (Map<String, dynamic>? row) =>
+                row != null && _conversationId(row) == conversationId,
+            orElse: () => null,
+          );
+      _selectConversation(match ??
+          <String, dynamic>{'id': conversationId, 'conversation_id': conversationId});
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    }
   }
 
   @override
   void dispose() {
+    widget.openConversationRequest?.removeListener(_handleOpenRequest);
     _messageController.dispose();
     _fundAmountController.dispose();
     super.dispose();
@@ -208,7 +257,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
                 },
               ),
         leading: conversation == null
-            ? null
+            ? shellMenuButton(context)
             : IconButton(
                 tooltip: 'Back to conversations',
                 onPressed: () {
@@ -220,6 +269,13 @@ class _MessagesScreenState extends State<MessagesScreen> {
                 icon: const Icon(Icons.arrow_back),
               ),
         actions: <Widget>[
+          if (conversation == null) ...shellNotificationActions(context),
+          if (conversation != null)
+            IconButton(
+              tooltip: 'Pay transport',
+              onPressed: _openPayTransportSheet,
+              icon: const Icon(Icons.local_taxi_outlined),
+            ),
           if (conversation != null)
             IconButton(
               tooltip: 'Send gift',
@@ -229,6 +285,47 @@ class _MessagesScreenState extends State<MessagesScreen> {
         ],
       ),
       body: conversation == null ? _buildConversationList() : _buildMessages(),
+    );
+  }
+
+  Future<void> _openPayTransportSheet() async {
+    final conversation = _selectedConversation;
+    final id = conversation == null ? null : _conversationId(conversation);
+    if (id == null) {
+      return;
+    }
+
+    final payment = await showModalBottomSheet<TransportPayment>(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (BuildContext context) => PayTransportSheet(
+        apiService: _apiService,
+        token: widget.token,
+        conversationId: id,
+        currentUserId: widget.user.id,
+      ),
+    );
+    if (payment == null || !mounted) {
+      return;
+    }
+
+    final url = payment.authorizationUrl;
+    final opened = url != null && await openPaymentUrl(url);
+    if (!mounted) {
+      return;
+    }
+    if (!opened) {
+      _showMessage('Open "Pay now" on the next screen to complete payment.');
+    }
+    // The payments screen re-checks the payment when the member returns
+    // from the Paystack page.
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TransportPaymentsScreen(token: widget.token),
+      ),
     );
   }
 
@@ -317,7 +414,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           return Text(title);
                         },
                       ),
-                      subtitle: Text(_messagePreview(_read(conversation, <String>[
+                      subtitle:
+                          Text(_messagePreview(_read(conversation, <String>[
                         'last_message',
                         'updated_at',
                         'created_at',
@@ -380,7 +478,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
-                      textDirection: mine ? TextDirection.rtl : TextDirection.ltr,
+                      textDirection:
+                          mine ? TextDirection.rtl : TextDirection.ltr,
                       children: <Widget>[
                         ProfileAvatar(
                           imageUrl: avatarUrl,
@@ -645,11 +744,11 @@ class _GiftSheetState extends State<_GiftSheet> {
                 children: <Widget>[
                   Text(
                     'Send gift',
-                    style: Theme.of(context).textTheme.headline6,
+                    style: Theme.of(context).textTheme.titleLarge,
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int>(
-                    value: _selectedRecipientId,
+                    initialValue: _selectedRecipientId,
                     decoration: const InputDecoration(
                       labelText: 'Recipient',
                       border: OutlineInputBorder(),
@@ -692,8 +791,9 @@ class _GiftSheetState extends State<_GiftSheet> {
                               '${_money(gift['price'])} - receiver gets ${_money(gift['redeemable_amount'])}',
                             ),
                             trailing: ElevatedButton(
-                              onPressed:
-                                  _sendingGiftId == null ? () => _sendGift(gift) : null,
+                              onPressed: _sendingGiftId == null
+                                  ? () => _sendGift(gift)
+                                  : null,
                               child: sending
                                   ? const SizedBox(
                                       width: 16,

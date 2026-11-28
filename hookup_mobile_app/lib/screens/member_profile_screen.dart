@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/profile.dart';
 import '../services/api_service.dart';
 import '../widgets/profile_status.dart';
+import '../widgets/app_network_image.dart';
 
 class MemberProfileScreen extends StatefulWidget {
   const MemberProfileScreen({
@@ -64,7 +65,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
                     '${profile.displayName}, ${profile.age}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.headline5?.copyWith(
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),
                   ),
@@ -102,7 +103,7 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
           const SizedBox(height: 22),
           Text(
             'Public media',
-            style: Theme.of(context).textTheme.headline6,
+            style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),
           FutureBuilder<List<Map<String, dynamic>>>(
@@ -168,7 +169,7 @@ class _WalletSummary extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text(
                   'Wallet',
-                  style: Theme.of(context).textTheme.subtitle1?.copyWith(
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
                 ),
@@ -177,6 +178,19 @@ class _WalletSummary extends StatelessWidget {
             const SizedBox(height: 12),
             if (loading)
               const LinearProgressIndicator()
+            else if (wallet['visible'] == false || wallet.isEmpty)
+              const Row(
+                children: <Widget>[
+                  Icon(Icons.lock_outline, size: 18, color: Color(0xFF6B5961)),
+                  SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      'This member keeps their wallet balance private.',
+                      style: TextStyle(color: Color(0xFF6B5961)),
+                    ),
+                  ),
+                ],
+              )
             else
               Row(
                 children: <Widget>[
@@ -202,9 +216,10 @@ class _WalletSummary extends StatelessWidget {
               ),
             const SizedBox(height: 10),
             const Text(
-              'Withdrawals are available only through the website.',
+              'Withdrawals are available from Wallet in the menu or on the website.',
               style: TextStyle(color: Color(0xFF6B5961)),
             ),
+
           ],
         ),
       ),
@@ -275,15 +290,7 @@ class _ProfileMediaTile extends StatelessWidget {
           else
             AspectRatio(
               aspectRatio: 4 / 3,
-              child: Image.network(
-                mediaUrl,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(
-                  color: const Color(0xFFF1E7EC),
-                  alignment: Alignment.center,
-                  child: const Icon(Icons.broken_image),
-                ),
-              ),
+              child: AppNetworkImage(url: mediaUrl),
             ),
           if (caption.isNotEmpty || mediaType == 'video')
             Padding(

@@ -1,10 +1,14 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../models/location_catalog.dart';
 import '../models/profile.dart';
 import '../models/user.dart';
 import '../services/api_service.dart';
 import '../services/post_media_picker.dart';
+import '../widgets/app_network_image.dart';
+import '../widgets/location_picker.dart';
 import '../widgets/profile_status.dart';
+import '../widgets/shell_menu.dart';
 import 'member_profile_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
@@ -38,11 +42,174 @@ class _DashboardScreenState extends State<DashboardScreen> {
   bool _isPosting = false;
   int _postOffset = 0;
 
+  /// Location catalog and the member's own location (decides which
+  /// location-targeted posts they see).
+  LocationCatalog _catalog = LocationCatalog.empty;
+  LocationSelection? _myLocation;
+
+  /// Audience for the next post: null = everyone, otherwise a location.
+  LocationSelection? _postAudience;
+
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_handleScroll);
     _loadInitial();
+    _loadLocations();
+  }
+
+  Future<void> _loadLocations() async {
+    try {
+      final catalog = await _apiService.locationCatalog();
+      final mine = await _apiService.myLocation(widget.token);
+      if (mounted) {
+        setState(() {
+          _catalog = catalog;
+          _myLocation = mine;
+        });
+      }
+    } on ApiException catch (error) {
+      // Older servers without location support: posting stays "everyone".
+      debugPrint('Locations unavailable: $error');
+    }
+  }
+
+  Future<void> _editMyLocation() async {
+    if (_catalog.isEmpty) {
+      _showMessage('Locations are not available right now.');
+      return;
+    }
+    final selection = await showLocationPicker(
+      context: context,
+      catalog: _catalog,
+      title: 'Your location',
+      description:
+          'Used to show you posts shared with your area. Add your local '
+          'government area to also see posts meant for it.',
+      initial: _myLocation,
+      requireRegion: true,
+    );
+    if (selection == null || !mounted) {
+      return;
+    }
+    try {
+      final saved = await _apiService.saveMyLocation(
+        token: widget.token,
+        location: selection,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _myLocation = saved);
+      _showMessage('Location saved.');
+      await _loadInitial();
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    }
+  }
+
+  /// Opens the location picker for a post audience. Returns null when the
+  /// member cancels.
+  Future<LocationSelection?> _pickAudienceLocation(
+      LocationSelection? current) {
+    return showLocationPicker(
+      context: context,
+      catalog: _catalog,
+      title: 'Who should see this post?',
+      description: 'Only members in this location will see it. Choose a '
+          'whole country, a state, or a single local government area.',
+      initial: current ??
+          _myLocation ??
+          LocationSelection(countryCode: _catalog.countries.first.code),
+      confirmLabel: 'Use this location',
+    );
+  }
+
+  Future<void> _setAudienceMode({required bool locationBased}) async {
+    if (!locationBased) {
+      setState(() => _postAudience = null);
+      return;
+    }
+    if (_catalog.isEmpty) {
+      _showMessage('Location posting is not available right now.');
+      return;
+    }
+    final selection = await _pickAudienceLocation(_postAudience);
+    if (selection != null && mounted) {
+      setState(() => _postAudience = selection);
+    }
+  }
+
+  Future<void> _changePostAudience(Map<String, dynamic> post) async {
+    final postId = _readInt(post, <String>['id', 'post_id']);
+    if (postId == null || _catalog.isEmpty) {
+      return;
+    }
+    final current = (post['audience'] ?? 'general') == 'location'
+        ? LocationSelection.fromRow(
+            post,
+            countryKey: 'target_country_code',
+            regionKey: 'target_region',
+            localityKey: 'target_locality',
+          )
+        : null;
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (BuildContext context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const ListTile(
+              title: Text(
+                'Who can see this post?',
+                style: TextStyle(fontWeight: FontWeight.w800),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.public),
+              title: const Text('Everyone'),
+              subtitle: const Text('The whole community'),
+              trailing: current == null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.of(context).pop('general'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.place_outlined),
+              title: const Text('A location'),
+              subtitle: Text(current == null
+                  ? 'Members in a country, state or LGA'
+                  : _catalog.label(current)),
+              trailing: current != null ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.of(context).pop('location'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) {
+      return;
+    }
+
+    LocationSelection? audience;
+    if (choice == 'location') {
+      audience = await _pickAudienceLocation(current);
+      if (audience == null) {
+        return;
+      }
+    }
+    try {
+      await _apiService.changePostAudience(
+        token: widget.token,
+        postId: postId,
+        audience: audience,
+      );
+      _showMessage(audience == null
+          ? 'Post is now visible to everyone.'
+          : 'Post is now visible in ${_catalog.label(audience)}.');
+      await _loadInitial();
+    } on ApiException catch (error) {
+      _showMessage(error.message);
+    }
   }
 
   @override
@@ -143,7 +310,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         return;
       }
       if (image == null) {
-        _showMessage('Image upload is available in the web build.');
+        // The user closed the picker without choosing an image.
         return;
       }
       setState(() => _selectedImage = image);
@@ -170,11 +337,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         imageBytes: _selectedImage?.bytes,
         imageFilename: _selectedImage?.name,
         imageMimeType: _selectedImage?.mimeType,
+        audience: _postAudience,
       );
       _postController.clear();
       setState(() => _selectedImage = null);
       await _loadInitial();
-      _showMessage('Post published.');
+      final audience = _postAudience;
+      _showMessage(audience == null
+          ? 'Post published to everyone.'
+          : 'Post published to ${_catalog.label(audience)}.');
     } on ApiException catch (error) {
       _showMessage(error.message);
     } finally {
@@ -209,8 +380,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        leading: shellMenuButton(context),
         title: const Text('Dashboard'),
         actions: <Widget>[
+          ...shellNotificationActions(context),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _loadInitial,
@@ -236,11 +409,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       onRefresh: _loadInitial,
       child: ListView(
         controller: _scrollController,
-        padding: const EdgeInsets.all(16),
+        // Bottom padding keeps the last post clear of the share button.
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
         children: <Widget>[
           Text(
             'Quick matches',
-            style: Theme.of(context).textTheme.headline6,
+            style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),
           SizedBox(
@@ -262,6 +436,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   ),
           ),
           const SizedBox(height: 18),
+          if (!_catalog.isEmpty) ...<Widget>[
+            _MyLocationBanner(
+              label: _myLocation == null ? null : _catalog.label(_myLocation!),
+              onEdit: _editMyLocation,
+            ),
+            const SizedBox(height: 12),
+          ],
           _PostComposer(
             controller: _postController,
             selectedImage: _selectedImage,
@@ -269,11 +450,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onPickImage: _pickImage,
             onRemoveImage: () => setState(() => _selectedImage = null),
             onPost: _createPost,
+            locationsAvailable: !_catalog.isEmpty,
+            audienceLabel: _postAudience == null
+                ? null
+                : _catalog.label(_postAudience!),
+            onAudienceModeChanged: (bool locationBased) =>
+                _setAudienceMode(locationBased: locationBased),
+            onChangeAudienceLocation: () =>
+                _setAudienceMode(locationBased: true),
           ),
           const SizedBox(height: 18),
           Text(
-            'Public feed',
-            style: Theme.of(context).textTheme.headline6,
+            'Feed',
+            style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 10),
           if (_posts.isEmpty)
@@ -281,10 +470,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
           else
             for (final post in _posts)
               _PostTile(
+                key: ValueKey<Object?>(post['id']),
                 post: post,
                 token: widget.token,
                 currentUserId: widget.user.id,
                 apiService: _apiService,
+                onChangeAudience: !_catalog.isEmpty &&
+                        _readInt(post, <String>['user_id']) == widget.user.id
+                    ? () => _changePostAudience(post)
+                    : null,
               ),
           if (_isLoadingMore)
             const Padding(
@@ -355,6 +549,54 @@ class _QuickMatch extends StatelessWidget {
   }
 }
 
+class _MyLocationBanner extends StatelessWidget {
+  const _MyLocationBanner({required this.label, required this.onEdit});
+
+  /// null when the member has not set a location yet.
+  final String? label;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasLocation = label != null;
+    return Material(
+      color: hasLocation ? Colors.white : const Color(0xFFFFF1F6),
+      borderRadius: BorderRadius.circular(8),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onEdit,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                hasLocation ? Icons.my_location : Icons.location_off_outlined,
+                color: const Color(0xFFE91E63),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  hasLocation
+                      ? 'Your location: $label'
+                      : 'Set your location to see posts shared with your area.',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+              Text(
+                hasLocation ? 'Change' : 'Set',
+                style: const TextStyle(
+                  color: Color(0xFFE91E63),
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PostComposer extends StatelessWidget {
   const _PostComposer({
     required this.controller,
@@ -363,6 +605,10 @@ class _PostComposer extends StatelessWidget {
     required this.onPickImage,
     required this.onRemoveImage,
     required this.onPost,
+    required this.locationsAvailable,
+    required this.audienceLabel,
+    required this.onAudienceModeChanged,
+    required this.onChangeAudienceLocation,
   });
 
   final TextEditingController controller;
@@ -371,6 +617,12 @@ class _PostComposer extends StatelessWidget {
   final VoidCallback onPickImage;
   final VoidCallback onRemoveImage;
   final VoidCallback onPost;
+  final bool locationsAvailable;
+
+  /// null = everyone; otherwise the chosen location's label.
+  final String? audienceLabel;
+  final ValueChanged<bool> onAudienceModeChanged;
+  final VoidCallback onChangeAudienceLocation;
 
   @override
   Widget build(BuildContext context) {
@@ -388,11 +640,22 @@ class _PostComposer extends StatelessWidget {
               controller: controller,
               minLines: 2,
               maxLines: 4,
-              decoration: const InputDecoration(
-                hintText: 'Share something publicly...',
-                border: OutlineInputBorder(),
+              decoration: InputDecoration(
+                hintText: audienceLabel == null
+                    ? 'Share something with everyone...'
+                    : 'Share something with $audienceLabel...',
+                border: const OutlineInputBorder(),
               ),
             ),
+            if (locationsAvailable) ...<Widget>[
+              const SizedBox(height: 10),
+              _AudienceSelector(
+                audienceLabel: audienceLabel,
+                enabled: !isPosting,
+                onModeChanged: onAudienceModeChanged,
+                onChangeLocation: onChangeAudienceLocation,
+              ),
+            ],
             if (image != null) ...<Widget>[
               const SizedBox(height: 10),
               Container(
@@ -451,18 +714,98 @@ class _PostComposer extends StatelessWidget {
   }
 }
 
+class _AudienceSelector extends StatelessWidget {
+  const _AudienceSelector({
+    required this.audienceLabel,
+    required this.enabled,
+    required this.onModeChanged,
+    required this.onChangeLocation,
+  });
+
+  final String? audienceLabel;
+  final bool enabled;
+  final ValueChanged<bool> onModeChanged;
+  final VoidCallback onChangeLocation;
+
+  @override
+  Widget build(BuildContext context) {
+    final locationBased = audienceLabel != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          'Who can see this?',
+          style: TextStyle(fontSize: 12, color: Color(0xFF6B5961)),
+        ),
+        const SizedBox(height: 6),
+        SegmentedButton<bool>(
+          showSelectedIcon: false,
+          segments: const <ButtonSegment<bool>>[
+            ButtonSegment<bool>(
+              value: false,
+              icon: Icon(Icons.public),
+              label: Text('General'),
+            ),
+            ButtonSegment<bool>(
+              value: true,
+              icon: Icon(Icons.place_outlined),
+              label: Text('Location'),
+            ),
+          ],
+          selected: <bool>{locationBased},
+          onSelectionChanged: enabled
+              ? (Set<bool> value) => onModeChanged(value.first)
+              : null,
+        ),
+        const SizedBox(height: 6),
+        if (locationBased)
+          Row(
+            children: <Widget>[
+              const Icon(Icons.place, size: 16, color: Color(0xFFE91E63)),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  'Only members in $audienceLabel will see this post.',
+                  style: const TextStyle(fontSize: 13),
+                ),
+              ),
+              TextButton(
+                onPressed: enabled ? onChangeLocation : null,
+                child: const Text('Change'),
+              ),
+            ],
+          )
+        else
+          const Text(
+            'Visible to the whole community.',
+            style: TextStyle(fontSize: 13),
+          ),
+      ],
+    );
+  }
+}
+
 class _PostTile extends StatefulWidget {
   const _PostTile({
+    super.key,
     required this.post,
     required this.token,
     required this.currentUserId,
     required this.apiService,
+    this.onChangeAudience,
+    this.showCommentsInitially = false,
   });
 
   final Map<String, dynamic> post;
   final String token;
   final int currentUserId;
   final ApiService apiService;
+
+  /// Set only for the member's own posts.
+  final VoidCallback? onChangeAudience;
+
+  /// Opens the comment thread right away (post opened from a notification).
+  final bool showCommentsInitially;
 
   @override
   State<_PostTile> createState() => _PostTileState();
@@ -486,6 +829,9 @@ class _PostTileState extends State<_PostTile> {
     super.initState();
     _likesCount = _readInt(widget.post, <String>['likes_count']) ?? 0;
     _commentsCount = _readInt(widget.post, <String>['comments_count']) ?? 0;
+    if (widget.showCommentsInitially) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _toggleComments());
+    }
   }
 
   @override
@@ -613,6 +959,9 @@ class _PostTileState extends State<_PostTile> {
       _read(widget.post, <String>['media_url', 'image_url', 'photo_url']),
     );
     final mediaType = _read(widget.post, <String>['media_type']);
+    final isLocationPost = (widget.post['audience'] ?? 'general') == 'location';
+    final audienceLabel = _read(widget.post, <String>['audience_label']);
+    final onChangeAudience = widget.onChangeAudience;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -654,9 +1003,30 @@ class _PostTileState extends State<_PostTile> {
                             color: Color(0xFF6B5961),
                           ),
                         ),
+                      if (isLocationPost && audienceLabel.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: _AudienceChip(label: audienceLabel),
+                        ),
                     ],
                   ),
                 ),
+                if (onChangeAudience != null)
+                  PopupMenuButton<String>(
+                    tooltip: 'Post options',
+                    onSelected: (_) => onChangeAudience(),
+                    itemBuilder: (BuildContext context) =>
+                        const <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        value: 'audience',
+                        child: ListTile(
+                          leading: Icon(Icons.visibility_outlined),
+                          title: Text('Change audience'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  ),
               ],
             ),
             const SizedBox(height: 8),
@@ -790,15 +1160,7 @@ class _PostMedia extends StatelessWidget {
       borderRadius: BorderRadius.circular(8),
       child: AspectRatio(
         aspectRatio: 4 / 3,
-        child: Image.network(
-          mediaUrl,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Container(
-            color: const Color(0xFFF1E7EC),
-            alignment: Alignment.center,
-            child: const Icon(Icons.broken_image, color: Color(0xFFE91E63)),
-          ),
-        ),
+        child: AppNetworkImage(url: mediaUrl),
       ),
     );
   }
@@ -815,7 +1177,8 @@ class _CommentTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final author = _read(comment, <String>['display_name', 'username', 'email']);
+    final author =
+        _read(comment, <String>['display_name', 'username', 'email']);
     final body = _read(comment, <String>['body', 'content', 'comment']);
     final avatarUrl = apiService.resolveMediaUrl(
       _read(comment, <String>['avatar_url']),
@@ -829,7 +1192,8 @@ class _CommentTile extends StatelessWidget {
           ProfileAvatar(
             imageUrl: avatarUrl,
             isOnline: _isOnline(comment),
-            isVerified: _read(comment, <String>['verification_status']).isNotEmpty,
+            isVerified:
+                _read(comment, <String>['verification_status']).isNotEmpty,
             radius: 16,
           ),
           const SizedBox(width: 8),
@@ -939,6 +1303,100 @@ class _EmptyBlock extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 24),
       child: Center(child: Text(message)),
+    );
+  }
+}
+
+class _AudienceChip extends StatelessWidget {
+  const _AudienceChip({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF1F6),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(Icons.place, size: 13, color: Color(0xFFE91E63)),
+          const SizedBox(width: 3),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, color: Color(0xFF8E1446)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A single post with its comments, opened from a notification.
+class PostDetailScreen extends StatefulWidget {
+  const PostDetailScreen({
+    super.key,
+    required this.postId,
+    required this.user,
+    required this.token,
+  });
+
+  final int postId;
+  final User user;
+  final String token;
+
+  @override
+  State<PostDetailScreen> createState() => _PostDetailScreenState();
+}
+
+class _PostDetailScreenState extends State<PostDetailScreen> {
+  final _apiService = ApiService();
+  late Future<Map<String, dynamic>> _postFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    _postFuture = _apiService.postDetail(token: widget.token, postId: widget.postId);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Post')),
+      body: FutureBuilder<Map<String, dynamic>>(
+        future: _postFuture,
+        builder: (BuildContext context, AsyncSnapshot<Map<String, dynamic>> snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          final error = snapshot.error;
+          if (error != null || (snapshot.data ?? const <String, dynamic>{}).isEmpty) {
+            return _EmptyBlock(
+              message: error is ApiException && error.statusCode == 404
+                  ? 'This post is no longer available.'
+                  : (error?.toString() ?? 'This post is no longer available.'),
+            );
+          }
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: <Widget>[
+              _PostTile(
+                post: snapshot.data!,
+                token: widget.token,
+                currentUserId: widget.user.id,
+                apiService: _apiService,
+                showCommentsInitially: true,
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

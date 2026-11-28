@@ -1,8 +1,8 @@
-// ignore_for_file: avoid_web_libraries_in_flutter
-
 import 'dart:async';
-import 'dart:html' as html;
+import 'dart:js_interop';
 import 'dart:typed_data';
+
+import 'package:web/web.dart' as web;
 
 class PickedPostImage {
   const PickedPostImage({
@@ -18,35 +18,32 @@ class PickedPostImage {
 
 Future<PickedPostImage?> pickPostImage() {
   final completer = Completer<PickedPostImage?>();
-  final input = html.FileUploadInputElement()
+  final input = web.HTMLInputElement()
+    ..type = 'file'
     ..accept = 'image/jpeg,image/png,image/webp,image/gif'
     ..multiple = false;
 
   input.onChange.first.then((_) {
     final files = input.files;
-    if (files == null || files.isEmpty) {
+    if (files == null || files.length == 0) {
       completer.complete(null);
       return;
     }
 
-    final file = files.first;
-    final reader = html.FileReader();
-    reader.onError.first.then((_) {
+    final file = files.item(0)!;
+    final reader = web.FileReader();
+    web.EventStreamProviders.errorEvent.forTarget(reader).first.then((_) {
       if (!completer.isCompleted) {
         completer.completeError('Could not read the selected image.');
       }
     });
-    reader.onLoad.first.then((_) {
+    web.EventStreamProviders.loadEvent.forTarget(reader).first.then((_) {
       final result = reader.result;
-      final Uint8List bytes;
-      if (result is Uint8List) {
-        bytes = result;
-      } else if (result is ByteBuffer) {
-        bytes = Uint8List.view(result);
-      } else {
+      if (result == null || !result.isA<JSArrayBuffer>()) {
         completer.completeError('Could not read the selected image.');
         return;
       }
+      final bytes = (result as JSArrayBuffer).toDart.asUint8List();
       completer.complete(
         PickedPostImage(
           name: file.name,

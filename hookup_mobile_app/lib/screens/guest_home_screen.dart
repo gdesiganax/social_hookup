@@ -1,8 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/profile.dart';
 import '../services/api_service.dart';
 import 'login_screen.dart';
+import '../widgets/shell_menu.dart';
+import '../widgets/app_network_image.dart';
 
 enum GenderFilter {
   everyone,
@@ -191,8 +193,9 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
   }
 
   void _openProfile(Profile profile) {
-    final connectAction =
-        widget.isAuthenticated ? widget.onOpenMatches ?? _goToLogin : _goToLogin;
+    final connectAction = widget.isAuthenticated
+        ? widget.onOpenMatches ?? _goToLogin
+        : _goToLogin;
 
     showModalBottomSheet<void>(
       context: context,
@@ -219,8 +222,10 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
         elevation: 0,
         backgroundColor: Colors.white,
         foregroundColor: const Color(0xFF24141B),
+        leading: shellMenuButton(context),
         title: const Text('Discover'),
         actions: <Widget>[
+          ...shellNotificationActions(context),
           if (widget.isAuthenticated)
             PopupMenuButton<String>(
               tooltip: 'Menu',
@@ -380,7 +385,7 @@ class _FiltersBar extends StatelessWidget {
               Expanded(
                 child: Text(
                   'Who would you like to meet?',
-                  style: Theme.of(context).textTheme.subtitle1?.copyWith(
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
                 ),
@@ -515,8 +520,7 @@ class _Segment extends StatelessWidget {
                     label,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color:
-                          selected ? Colors.white : const Color(0xFF513743),
+                      color: selected ? Colors.white : const Color(0xFF513743),
                       fontWeight: FontWeight.w800,
                     ),
                   ),
@@ -758,17 +762,10 @@ class _ProfileImage extends StatelessWidget {
       return const _ImageFallback();
     }
 
-    return Image.network(
-      imageUrl,
-      fit: BoxFit.cover,
-      loadingBuilder: (BuildContext context, Widget child,
-          ImageChunkEvent? loadingProgress) {
-        if (loadingProgress == null) {
-          return child;
-        }
-        return const _ImageFallback();
-      },
-      errorBuilder: (_, __, ___) => const _ImageFallback(),
+    return AppNetworkImage(
+      url: imageUrl,
+      fallback: const _ImageFallback(),
+      showProgress: false,
     );
   }
 }
@@ -916,7 +913,7 @@ class _ProfileDetailsSheet extends StatelessWidget {
             const SizedBox(height: 18),
             Text(
               '${profile.displayName}, ${profile.age}',
-              style: Theme.of(context).textTheme.headline5?.copyWith(
+              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
             ),
@@ -955,7 +952,8 @@ class _ProfileDetailsSheet extends StatelessWidget {
                   onLogin();
                 },
                 icon: Icon(isAuthenticated ? Icons.favorite : Icons.login),
-                label: Text(isAuthenticated ? 'Open matches' : 'Login to connect'),
+                label:
+                    Text(isAuthenticated ? 'Open matches' : 'Login to connect'),
               ),
             ),
           ],
@@ -975,11 +973,11 @@ class _OnlineIndicator extends StatelessWidget {
         color: const Color(0xEEFFFFFF),
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      child: const Padding(
+        padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          children: const <Widget>[
+          children: <Widget>[
             Icon(Icons.circle, size: 12, color: Color(0xFF18B857)),
             SizedBox(width: 5),
             Text(
@@ -1011,7 +1009,7 @@ class _StatusPill extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
+        color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Padding(
@@ -1060,7 +1058,7 @@ class _EmptyState extends StatelessWidget {
             Text(
               title,
               textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.headline6,
+              style: Theme.of(context).textTheme.titleLarge,
             ),
             const SizedBox(height: 8),
             Text(

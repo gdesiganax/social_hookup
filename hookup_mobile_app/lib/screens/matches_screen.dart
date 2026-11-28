@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/profile.dart';
 import '../models/user.dart';
 import '../services/api_service.dart';
 import '../widgets/profile_status.dart';
+import '../widgets/shell_menu.dart';
 import 'member_profile_screen.dart';
 
 class MatchesScreen extends StatefulWidget {
@@ -100,8 +101,10 @@ class _MatchesScreenState extends State<MatchesScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        leading: shellMenuButton(context),
         title: const Text('Matches'),
         actions: <Widget>[
+          ...shellNotificationActions(context),
           IconButton(
             tooltip: 'Refresh',
             onPressed: _refresh,
@@ -117,7 +120,8 @@ class _MatchesScreenState extends State<MatchesScreen> {
           }
 
           if (snapshot.hasError) {
-            return _ErrorPanel(message: snapshot.error.toString(), onRetry: _refresh);
+            return _ErrorPanel(
+                message: snapshot.error.toString(), onRetry: _refresh);
           }
 
           final data = snapshot.data ?? const _MatchesData();
@@ -128,7 +132,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
               children: <Widget>[
                 Text(
                   'People to match with',
-                  style: Theme.of(context).textTheme.headline6,
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 10),
                 if (data.people.isEmpty)
@@ -145,7 +149,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
                 const SizedBox(height: 18),
                 Text(
                   'Your matches',
-                  style: Theme.of(context).textTheme.headline6,
+                  style: Theme.of(context).textTheme.titleLarge,
                 ),
                 const SizedBox(height: 10),
                 if (data.matches.isEmpty)
@@ -308,10 +312,10 @@ void _sortRowsByCity(List<Map<String, dynamic>> rows, String city) {
   }
   final normalizedCity = city.trim().toLowerCase();
   rows.sort((Map<String, dynamic> a, Map<String, dynamic> b) {
-    final aLocal = _read(a, <String>['city']).trim().toLowerCase() ==
-        normalizedCity;
-    final bLocal = _read(b, <String>['city']).trim().toLowerCase() ==
-        normalizedCity;
+    final aLocal =
+        _read(a, <String>['city']).trim().toLowerCase() == normalizedCity;
+    final bLocal =
+        _read(b, <String>['city']).trim().toLowerCase() == normalizedCity;
     if (aLocal == bLocal) {
       return _read(a, <String>['display_name', 'username'])
           .compareTo(_read(b, <String>['display_name', 'username']));

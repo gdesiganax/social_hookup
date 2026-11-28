@@ -1,14 +1,21 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../config/app_config.dart';
 import '../models/user.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
+import '../services/share_service.dart';
+import '../widgets/shell_menu.dart';
 import 'dashboard_screen.dart';
 import 'guest_home_screen.dart';
 import 'matches_screen.dart';
 import 'messages_screen.dart';
+import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'transport_payments_screen.dart';
+import 'wallet_screen.dart';
 
 class AuthenticatedShellScreen extends StatefulWidget {
   const AuthenticatedShellScreen({
@@ -27,7 +34,8 @@ class AuthenticatedShellScreen extends StatefulWidget {
       _AuthenticatedShellScreenState();
 }
 
-class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen> {
+class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
+    with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _apiService = ApiService();
 
@@ -38,6 +46,21 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen> {
   int _newPostCount = 0;
   int _newMessageCount = 0;
   int _selectedIndex = 1;
+  bool _loggingOut = false;
+
+  /// null while loading or when the server does not support preferences.
+  bool? _engagementNotificationsEnabled;
+  bool _savingNotificationPreference = false;
+
+  /// Unread items in the notification centre (bell badge).
+  int _unreadNotifications = 0;
+
+  /// Asks the Messages tab to open a conversation (0 = just show the list).
+  final ValueNotifier<int?> _openConversationRequest = ValueNotifier<int?>(null);
+
+  /// Download link from the server's APP_DOWNLOAD_URL (loaded on demand).
+  String? _serverDownloadUrl;
+  bool _sharing = false;
 
   void _select(int index) {
     setState(() {
@@ -62,15 +85,286 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen> {
       const Duration(seconds: 30),
       (_) => _checkNotifications(showToast: true),
     );
+
+    final notifications = NotificationService.instance;
+    notifications.pendingTarget.addListener(_openPendingNotificationTarget);
+    notifications.activitySignal.addListener(_refreshUnreadCount);
+    _refreshUnreadCount();
+    // A notification tapped while the app was closed is handled once the
+    // first frame (and the Navigator) exists.
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openPendingNotificationTarget();
+    });
+    notifications.registerForUser(
+      apiService: _apiService,
+      authToken: widget.token,
+    );
+    _loadNotificationPreference();
   }
 
   @override
   void dispose() {
     _notificationTimer?.cancel();
+    NotificationService.instance.pendingTarget
+        .removeListener(_openPendingNotificationTarget);
+    NotificationService.instance.activitySignal
+        .removeListener(_refreshUnreadCount);
+    WidgetsBinding.instance.removeObserver(this);
+    _openConversationRequest.dispose();
     super.dispose();
   }
 
+  void _openMenu() {
+    _scaffoldKey.currentState?.openDrawer();
+  }
+
+  void _closeMenu() {
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  /// Notifications may have been read on the website meanwhile (shared
+  /// read status), so refresh the badge when the app comes back.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshUnreadCount();
+    }
+  }
+
+  Future<void> _refreshUnreadCount() async {
+    try {
+      final count = await _apiService.unreadNotificationCount(widget.token);
+      if (mounted && count != _unreadNotifications) {
+        setState(() => _unreadNotifications = count);
+      }
+    } on ApiException {
+      // Best effort; older servers have no notification centre.
+    }
+  }
+
+  void _setUnreadCount(int count) {
+    if (mounted && count != _unreadNotifications) {
+      setState(() => _unreadNotifications = count);
+    }
+  }
+
+  void _openNotifications() {
+    _closeMenu();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NotificationsScreen(
+          token: widget.token,
+          onUnreadCountChanged: _setUnreadCount,
+        ),
+      ),
+    );
+  }
+
+  void _openPendingNotificationTarget() {
+    final pending = NotificationService.instance.pendingTarget;
+    final route = pending.value;
+    if (route == null || !mounted || _loggingOut) {
+      return;
+    }
+    pending.value = null;
+
+    // A tapped phone notification counts as read.
+    final notificationId = route.notificationId;
+    if (notificationId != null) {
+      _apiService
+          .markNotificationsRead(token: widget.token, ids: <int>[notificationId])
+          .then(_setUnreadCount, onError: (Object _) {});
+    }
+
+    // Return to the shell from any pushed screen, then go to the target.
+    Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
+    switch (route.target) {
+      case NotificationTarget.home:
+        _select(0);
+      case NotificationTarget.dashboard:
+        _select(1);
+      case NotificationTarget.matches:
+        _select(2);
+      case NotificationTarget.profile:
+        _select(4);
+      case NotificationTarget.messages:
+        _select(3);
+        _openConversationRequest.value = route.conversationId ?? 0;
+      case NotificationTarget.wallet:
+        _openWallet();
+      case NotificationTarget.post:
+        final postId = route.postId;
+        if (postId == null) {
+          _select(1);
+          return;
+        }
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => PostDetailScreen(
+              postId: postId,
+              user: widget.user,
+              token: widget.token,
+            ),
+          ),
+        );
+      case NotificationTarget.transport:
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => TransportPaymentsScreen(token: widget.token),
+          ),
+        );
+      case NotificationTarget.notifications:
+        _openNotifications();
+    }
+  }
+
+  Future<void> _loadNotificationPreference() async {
+    try {
+      final enabled =
+          await _apiService.engagementNotificationsEnabled(widget.token);
+      if (mounted) {
+        setState(() => _engagementNotificationsEnabled = enabled);
+      }
+    } on ApiException catch (error) {
+      debugPrint('Notification preference unavailable: $error');
+    }
+  }
+
+  Future<void> _setNotificationPreference(bool enabled) async {
+    final previous = _engagementNotificationsEnabled;
+    if (_savingNotificationPreference || previous == null) {
+      return;
+    }
+    setState(() {
+      _engagementNotificationsEnabled = enabled;
+      _savingNotificationPreference = true;
+    });
+
+    try {
+      final saved = await _apiService.setEngagementNotificationsEnabled(
+        token: widget.token,
+        enabled: enabled,
+      );
+      if (!mounted) {
+        return;
+      }
+      setState(() => _engagementNotificationsEnabled = saved);
+      if (saved) {
+        // Re-asks for the system permission if it was denied earlier.
+        await NotificationService.instance.registerForUser(
+          apiService: _apiService,
+          authToken: widget.token,
+        );
+      }
+    } on ApiException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _engagementNotificationsEnabled = previous);
+      _showSnackBar(error.message);
+    } finally {
+      if (mounted) {
+        setState(() => _savingNotificationPreference = false);
+      }
+    }
+  }
+
+  Future<void> _shareApp() async {
+    _closeMenu();
+    if (_sharing) {
+      return;
+    }
+    setState(() => _sharing = true);
+    try {
+      if (AppConfig.appDownloadUrl.isEmpty && _serverDownloadUrl == null) {
+        try {
+          final config = await _apiService.appConfig();
+          _serverDownloadUrl =
+              (config['app_download_url'] ?? '').toString().trim();
+        } on ApiException catch (error) {
+          debugPrint('App config unavailable: $error');
+        }
+      }
+      final downloadUrl =
+          AppConfig.resolveDownloadUrl(serverUrl: _serverDownloadUrl);
+      final openedShareSheet = await const ShareService().shareText(
+        AppConfig.inviteMessage(downloadUrl),
+        subject: 'Join me on ${AppConfig.appName}',
+        chooserTitle: 'Invite friends',
+      );
+      if (!openedShareSheet) {
+        _showSnackBar('Invitation copied to the clipboard.');
+      }
+    } catch (error) {
+      debugPrint('Share failed: $error');
+      _showSnackBar('Sharing is not available on this device.');
+    } finally {
+      if (mounted) {
+        setState(() => _sharing = false);
+      }
+    }
+  }
+
+  void _openWallet() {
+    _closeMenu();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => WalletScreen(token: widget.token)),
+    );
+  }
+
+  void _openTransportPayments() {
+    _closeMenu();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TransportPaymentsScreen(token: widget.token),
+      ),
+    );
+  }
+
+  void _showSnackBar(String message) {
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<void> _logout() async {
+    if (_loggingOut) {
+      return;
+    }
+    _closeMenu();
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return AlertDialog(
+          title: const Text('Log out?'),
+          content: const Text('You will need to sign in again to continue.'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Log out'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) {
+      return;
+    }
+
+    setState(() => _loggingOut = true);
+    _notificationTimer?.cancel();
+
     final onLogout = widget.onLogout;
     if (onLogout != null) {
       await onLogout();
@@ -84,6 +378,7 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen> {
   }
 
   Future<void> _checkNotifications({bool showToast = false}) async {
+    _refreshUnreadCount();
     try {
       final results = await Future.wait<List<Map<String, dynamic>>>([
         _apiService.feedPosts(widget.token, limit: 1),
@@ -155,66 +450,116 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen> {
       ),
       DashboardScreen(user: widget.user, token: widget.token),
       MatchesScreen(user: widget.user, token: widget.token),
-      MessagesScreen(user: widget.user, token: widget.token),
+      MessagesScreen(
+        user: widget.user,
+        token: widget.token,
+        openConversationRequest: _openConversationRequest,
+      ),
       ProfileScreen(user: widget.user, token: widget.token),
     ];
 
-    return Scaffold(
-      key: _scaffoldKey,
-      drawer: _AppDrawer(
-        selectedIndex: _selectedIndex,
-        user: widget.user,
-        onSelect: _select,
-        onLogout: _logout,
-      ),
-      body: IndexedStack(
-        index: _selectedIndex,
-        children: pages,
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _selectedIndex,
-        type: BottomNavigationBarType.fixed,
-        selectedItemColor: const Color(0xFFE91E63),
-        onTap: _select,
-        items: <BottomNavigationBarItem>[
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.home_outlined),
-            activeIcon: Icon(Icons.home),
-            label: 'Home',
-          ),
-          BottomNavigationBarItem(
-            icon: _NavigationIcon(
-              icon: Icons.dashboard_outlined,
-              count: _newPostCount,
+    return ShellScope(
+      openMenu: _openMenu,
+      openNotifications: _openNotifications,
+      unreadNotifications: _unreadNotifications,
+      child: Scaffold(
+        key: _scaffoldKey,
+        drawer: _AppDrawer(
+          selectedIndex: _selectedIndex,
+          user: widget.user,
+          onSelect: _select,
+          onShare: _shareApp,
+          onOpenTransportPayments: _openTransportPayments,
+          onOpenWallet: _openWallet,
+          onOpenNotifications: _openNotifications,
+          unreadNotifications: _unreadNotifications,
+          onLogout: _logout,
+          engagementNotificationsEnabled: _engagementNotificationsEnabled,
+          savingNotificationPreference: _savingNotificationPreference,
+          onNotificationPreferenceChanged: _setNotificationPreference,
+        ),
+        body: Stack(
+          children: <Widget>[
+            IndexedStack(
+              index: _selectedIndex,
+              children: pages,
             ),
-            activeIcon: _NavigationIcon(
-              icon: Icons.dashboard,
-              count: _newPostCount,
+            if (_loggingOut)
+              const Positioned.fill(
+                child: ColoredBox(
+                  color: Color(0x88FFFFFF),
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ),
+          ],
+        ),
+        // Hidden on Messages, where it would cover the message composer
+        // ("Invite friends" stays in the menu there).
+        floatingActionButton: _selectedIndex == 3 || _loggingOut
+            ? null
+            : FloatingActionButton.extended(
+                heroTag: 'share-app',
+                tooltip: 'Invite friends to ${AppConfig.appName}',
+                onPressed: _sharing ? null : _shareApp,
+                backgroundColor: const Color(0xFFE91E63),
+                foregroundColor: Colors.white,
+                icon: _sharing
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.share),
+                label: const Text('Invite'),
+              ),
+        bottomNavigationBar: BottomNavigationBar(
+          currentIndex: _selectedIndex,
+          type: BottomNavigationBarType.fixed,
+          selectedItemColor: const Color(0xFFE91E63),
+          onTap: _select,
+          items: <BottomNavigationBarItem>[
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.home_outlined),
+              activeIcon: Icon(Icons.home),
+              label: 'Home',
             ),
-            label: 'Dashboard',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.favorite_border),
-            activeIcon: Icon(Icons.favorite),
-            label: 'Matches',
-          ),
-          BottomNavigationBarItem(
-            icon: _NavigationIcon(
-              icon: Icons.chat_bubble_outline,
-              count: _newMessageCount,
+            BottomNavigationBarItem(
+              icon: _NavigationIcon(
+                icon: Icons.dashboard_outlined,
+                count: _newPostCount,
+              ),
+              activeIcon: _NavigationIcon(
+                icon: Icons.dashboard,
+                count: _newPostCount,
+              ),
+              label: 'Dashboard',
             ),
-            activeIcon: _NavigationIcon(
-              icon: Icons.chat_bubble,
-              count: _newMessageCount,
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.favorite_border),
+              activeIcon: Icon(Icons.favorite),
+              label: 'Matches',
             ),
-            label: 'Messages',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            activeIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
-        ],
+            BottomNavigationBarItem(
+              icon: _NavigationIcon(
+                icon: Icons.chat_bubble_outline,
+                count: _newMessageCount,
+              ),
+              activeIcon: _NavigationIcon(
+                icon: Icons.chat_bubble,
+                count: _newMessageCount,
+              ),
+              label: 'Messages',
+            ),
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.person_outline),
+              activeIcon: Icon(Icons.person),
+              label: 'Profile',
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -225,13 +570,29 @@ class _AppDrawer extends StatelessWidget {
     required this.selectedIndex,
     required this.user,
     required this.onSelect,
+    required this.onShare,
+    required this.onOpenTransportPayments,
+    required this.onOpenWallet,
+    required this.onOpenNotifications,
+    required this.unreadNotifications,
     required this.onLogout,
+    required this.engagementNotificationsEnabled,
+    required this.savingNotificationPreference,
+    required this.onNotificationPreferenceChanged,
   });
 
   final int selectedIndex;
   final User user;
   final ValueChanged<int> onSelect;
+  final VoidCallback onShare;
+  final VoidCallback onOpenTransportPayments;
+  final VoidCallback onOpenWallet;
+  final VoidCallback onOpenNotifications;
+  final int unreadNotifications;
   final VoidCallback onLogout;
+  final bool? engagementNotificationsEnabled;
+  final bool savingNotificationPreference;
+  final ValueChanged<bool> onNotificationPreferenceChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -277,6 +638,47 @@ class _AppDrawer extends StatelessWidget {
               label: 'Profile',
               selected: selectedIndex == 4,
               onTap: () => onSelect(4),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: Badge(
+                isLabelVisible: unreadNotifications > 0,
+                label: Text(unreadNotifications > 99 ? '99+' : '$unreadNotifications'),
+                backgroundColor: const Color(0xFFE91E63),
+                child: const Icon(Icons.notifications_outlined),
+              ),
+              title: const Text('Notifications'),
+              onTap: onOpenNotifications,
+            ),
+            ListTile(
+              leading: const Icon(Icons.account_balance_wallet_outlined),
+              title: const Text('Wallet'),
+              onTap: onOpenWallet,
+            ),
+            ListTile(
+              leading: const Icon(Icons.local_taxi_outlined),
+              title: const Text('Transport payments'),
+              onTap: onOpenTransportPayments,
+            ),
+            ListTile(
+              leading: const Icon(Icons.share_outlined),
+              title: const Text('Invite friends'),
+              onTap: onShare,
+            ),
+            SwitchListTile(
+              secondary: const Icon(Icons.notifications_outlined),
+              activeThumbColor: const Color(0xFFE91E63),
+              title: const Text('Activity notifications'),
+              subtitle: Text(
+                engagementNotificationsEnabled == null
+                    ? 'Unavailable right now'
+                    : 'Tell me when people are online',
+              ),
+              value: engagementNotificationsEnabled ?? false,
+              onChanged: engagementNotificationsEnabled == null ||
+                      savingNotificationPreference
+                  ? null
+                  : onNotificationPreferenceChanged,
             ),
             const Spacer(),
             const Divider(height: 1),

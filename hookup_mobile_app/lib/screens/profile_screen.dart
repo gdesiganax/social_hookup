@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/profile.dart';
 import '../models/user.dart';
 import '../services/api_service.dart';
 import '../widgets/profile_status.dart';
+import '../widgets/shell_menu.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({
@@ -28,10 +29,58 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late Future<Profile?> _profileFuture;
   bool _saving = false;
 
+  /// null until loaded (or when the server has no wallet privacy setting).
+  bool? _showWalletBalance;
+  bool _savingWalletPrivacy = false;
+
   @override
   void initState() {
     super.initState();
     _profileFuture = _loadProfile();
+    _loadWalletPrivacy();
+  }
+
+  Future<void> _loadWalletPrivacy() async {
+    try {
+      final wallet = await _apiService.myWallet(widget.token);
+      if (mounted && wallet.containsKey('show_wallet_balance')) {
+        setState(() => _showWalletBalance = wallet['show_wallet_balance'] == true);
+      }
+    } on ApiException catch (error) {
+      debugPrint('Wallet privacy unavailable: $error');
+    }
+  }
+
+  Future<void> _setWalletPrivacy(bool visible) async {
+    final previous = _showWalletBalance;
+    setState(() {
+      _showWalletBalance = visible;
+      _savingWalletPrivacy = true;
+    });
+    try {
+      final saved = await _apiService.setWalletBalanceVisible(
+        token: widget.token,
+        visible: visible,
+      );
+      if (mounted) {
+        setState(() => _showWalletBalance = saved);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(saved
+              ? 'Your wallet balance is now visible on your profile.'
+              : 'Your wallet balance is now hidden from other members.'),
+        ));
+      }
+    } on ApiException catch (error) {
+      if (mounted) {
+        setState(() => _showWalletBalance = previous);
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _savingWalletPrivacy = false);
+      }
+    }
   }
 
   @override
@@ -97,7 +146,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Profile')),
+      appBar: AppBar(
+        leading: shellMenuButton(context),
+        title: const Text('Profile'),
+        actions: shellNotificationActions(context),
+      ),
       body: FutureBuilder<Profile?>(
         future: _profileFuture,
         builder: (BuildContext context, AsyncSnapshot<Profile?> snapshot) {
@@ -173,6 +226,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   border: OutlineInputBorder(),
                 ),
               ),
+              if (_showWalletBalance != null) ...<Widget>[
+                const SizedBox(height: 12),
+                Card(
+                  child: SwitchListTile(
+                    secondary: const Icon(Icons.account_balance_wallet_outlined),
+                    activeThumbColor: const Color(0xFFE91E63),
+                    title: const Text('Show my wallet balance on my profile'),
+                    subtitle: const Text(
+                      'Off by default. When off, only you can see your balance.',
+                    ),
+                    value: _showWalletBalance!,
+                    onChanged: _savingWalletPrivacy ? null : _setWalletPrivacy,
+                  ),
+                ),
+              ],
               const SizedBox(height: 18),
               SizedBox(
                 height: 50,

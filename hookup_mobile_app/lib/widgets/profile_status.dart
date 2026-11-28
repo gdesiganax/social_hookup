@@ -1,6 +1,7 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../models/profile.dart';
+import 'app_network_image.dart';
 
 class ProfileAvatar extends StatelessWidget {
   const ProfileAvatar({
@@ -24,11 +25,9 @@ class ProfileAvatar extends StatelessWidget {
       child: Stack(
         clipBehavior: Clip.none,
         children: <Widget>[
-          CircleAvatar(
-            radius: radius,
-            backgroundImage: imageUrl.isEmpty ? null : NetworkImage(imageUrl),
-            child: imageUrl.isEmpty ? Icon(Icons.person, size: radius) : null,
-          ),
+          // NetworkImage inside CircleAvatar has no error fallback; a broken
+          // URL left an empty circle and logged an unhandled exception.
+          AppAvatarImage(url: imageUrl, radius: radius),
           if (isOnline)
             Positioned(
               right: 1,
@@ -157,7 +156,7 @@ class _StatusChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
+        color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(8),
       ),
       child: Row(

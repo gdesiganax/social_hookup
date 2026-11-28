@@ -7,8 +7,18 @@ import 'package:flutter/foundation.dart'
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
+import '../models/location_catalog.dart';
 import '../models/profile.dart';
+import '../models/transport_payment.dart';
 import '../models/user.dart';
+
+/// A page of the notification centre.
+class NotificationPage {
+  const NotificationPage({required this.items, required this.unreadCount});
+
+  final List<Map<String, dynamic>> items;
+  final int unreadCount;
+}
 
 /// Successful authentication payload returned by `users.php`.
 class AuthResult {
@@ -89,6 +99,9 @@ class ApiService {
     'dates.php',
     'reports.php',
     'settings.php',
+    'locations.php',
+    'transport_payments.php',
+    'app_config.php',
   };
 
   final http.Client _client;
@@ -273,13 +286,17 @@ class ApiService {
     return const <String, dynamic>{};
   }
 
+  /// [audience] null posts to the whole community; otherwise the post is only
+  /// shown to members whose location matches.
   Future<Map<String, dynamic>> createPost({
     required String token,
     required String content,
     Uint8List? imageBytes,
     String? imageFilename,
     String? imageMimeType,
+    LocationSelection? audience,
   }) {
+    final audienceFields = _audienceFields(audience);
     if (imageBytes != null && imageBytes.isNotEmpty) {
       return _postMultipart(
         'posts.php',
@@ -289,6 +306,7 @@ class ApiService {
           'body': content.trim(),
           'content': content.trim(),
           'visibility': 'public',
+          ...audienceFields,
         },
         fileField: 'post_media',
         fileBytes: imageBytes,
@@ -299,13 +317,314 @@ class ApiService {
 
     return _postJson(
       'posts.php',
+      query: const <String, String?>{'action': 'create'},
       token: token,
       body: <String, dynamic>{
         'content': content.trim(),
         'body': content.trim(),
         'visibility': 'public',
+        ...audienceFields,
       },
     );
+  }
+
+  Map<String, String> _audienceFields(LocationSelection? audience) {
+    if (audience == null) {
+      return const <String, String>{'audience': 'general'};
+    }
+    return <String, String>{
+      'audience': 'location',
+      'target_country_code': audience.countryCode,
+      if (audience.region != null) 'target_region': audience.region!,
+      if (audience.locality != null) 'target_locality': audience.locality!,
+    };
+  }
+
+  Future<Map<String, dynamic>> changePostAudience({
+    required String token,
+    required int postId,
+    LocationSelection? audience,
+  }) async {
+    final json = await _postJson(
+      'posts.php',
+      query: <String, String?>{'action': 'audience', 'id': postId.toString()},
+      token: token,
+      body: _audienceFields(audience),
+    );
+    return _dataObject(json);
+  }
+
+  /// Public settings from server environment variables (download link,
+  /// transport commission, limits).
+  Future<Map<String, dynamic>> appConfig() async {
+    return _dataObject(await _getJson('app_config.php'));
+  }
+
+  Future<LocationCatalog> locationCatalog() async {
+    final json = await _getJson('locations.php');
+    return LocationCatalog.fromJson(_dataObject(json));
+  }
+
+  Future<LocationSelection?> myLocation(String token) async {
+    final json = await _getJson(
+      'locations.php',
+      query: const <String, String?>{'action': 'mine'},
+      token: token,
+    );
+    return LocationSelection.fromRow(_dataObject(json));
+  }
+
+  Future<LocationSelection?> saveMyLocation({
+    required String token,
+    required LocationSelection? location,
+  }) async {
+    final json = await _postJson(
+      'locations.php',
+      query: const <String, String?>{'action': 'mine'},
+      token: token,
+      body: <String, dynamic>{
+        'country_code': location?.countryCode ?? '',
+        'region': location?.region,
+        'locality': location?.locality,
+      },
+    );
+    return LocationSelection.fromRow(_dataObject(json));
+  }
+
+  Future<TransportQuote> transportQuote({
+    required String token,
+    required double amount,
+  }) async {
+    final json = await _getJson(
+      'transport_payments.php',
+      query: <String, String?>{'action': 'quote', 'amount': amount.toString()},
+      token: token,
+    );
+    return TransportQuote.fromJson(_dataObject(json));
+  }
+
+  Future<TransportPayment> initiateTransportPayment({
+    required String token,
+    required int recipientId,
+    required double amount,
+    int? conversationId,
+  }) async {
+    final json = await _postJson(
+      'transport_payments.php',
+      query: const <String, String?>{'action': 'initiate'},
+      token: token,
+      body: <String, dynamic>{
+        'recipient_id': recipientId,
+        'amount': amount,
+        if (conversationId != null) 'conversation_id': conversationId,
+      },
+    );
+    return TransportPayment.fromJson(_dataObject(json));
+  }
+
+  Future<List<TransportPayment>> myTransportPayments(String token) async {
+    final decoded = await _getDecoded(
+      'transport_payments.php',
+      query: const <String, String?>{'action': 'mine'},
+      token: token,
+    );
+    final rows = _extractRows(decoded);
+    if (rows is! List) {
+      return const <TransportPayment>[];
+    }
+    return rows
+        .whereType<Map>()
+        .map((Map row) =>
+            TransportPayment.fromJson(Map<String, dynamic>.from(row)))
+        .toList(growable: false);
+  }
+
+  /// [action] is one of verify, confirm_arrival, dispute, cancel.
+  Future<TransportPayment> transportPaymentAction({
+    required String token,
+    required String action,
+    required int paymentId,
+    Map<String, dynamic> extra = const <String, dynamic>{},
+  }) async {
+    final json = await _postJson(
+      'transport_payments.php',
+      query: <String, String?>{'action': action},
+      token: token,
+      body: <String, dynamic>{'id': paymentId, ...extra},
+    );
+    return TransportPayment.fromJson(_dataObject(json));
+  }
+
+  /// Notification centre page, newest first. Pass [beforeId] for older items.
+  Future<NotificationPage> notifications(
+    String token, {
+    int limit = 30,
+    int? beforeId,
+  }) async {
+    final json = await _getJson(
+      'notifications.php',
+      query: <String, String?>{
+        'action': 'list',
+        'limit': limit.toString(),
+        if (beforeId != null) 'before_id': beforeId.toString(),
+      },
+      token: token,
+    );
+    final rows = json['data'];
+    return NotificationPage(
+      items: rows is List
+          ? rows
+              .whereType<Map>()
+              .map((Map row) => Map<String, dynamic>.from(row))
+              .toList(growable: false)
+          : const <Map<String, dynamic>>[],
+      unreadCount: int.tryParse('${json['unread_count'] ?? 0}') ?? 0,
+    );
+  }
+
+  Future<int> unreadNotificationCount(String token) async {
+    final json = await _getJson(
+      'notifications.php',
+      query: const <String, String?>{'action': 'unread_count'},
+      token: token,
+    );
+    return int.tryParse('${json['unread_count'] ?? 0}') ?? 0;
+  }
+
+  /// Marks [ids] read, or everything when [ids] is empty. Returns the new
+  /// unread count.
+  Future<int> markNotificationsRead({
+    required String token,
+    List<int> ids = const <int>[],
+  }) async {
+    final json = await _postJson(
+      'notifications.php',
+      query: const <String, String?>{'action': 'read'},
+      token: token,
+      body: <String, dynamic>{if (ids.isNotEmpty) 'ids': ids},
+    );
+    return int.tryParse('${json['unread_count'] ?? 0}') ?? 0;
+  }
+
+  /// Push preferences: messages, social, transactions, engagement.
+  Future<Map<String, bool>> notificationPreferences(String token) async {
+    final json = await _getJson(
+      'notifications.php',
+      query: const <String, String?>{'action': 'preferences'},
+      token: token,
+    );
+    return _boolMap(_dataObject(json));
+  }
+
+  Future<Map<String, bool>> setNotificationPreference({
+    required String token,
+    required String key,
+    required bool enabled,
+  }) async {
+    final json = await _postJson(
+      'notifications.php',
+      query: const <String, String?>{'action': 'preferences'},
+      token: token,
+      body: <String, dynamic>{key: enabled},
+    );
+    return _boolMap(_dataObject(json));
+  }
+
+  Map<String, bool> _boolMap(Map<String, dynamic> data) => <String, bool>{
+        for (final entry in data.entries) entry.key: entry.value == true,
+      };
+
+  /// One post (same shape as feed rows); 404 when the viewer may not see it.
+  Future<Map<String, dynamic>> postDetail({
+    required String token,
+    required int postId,
+  }) async {
+    final json = await _getJson(
+      'posts.php',
+      query: <String, String?>{'action': 'show', 'id': postId.toString()},
+      token: token,
+    );
+    return _dataObject(json);
+  }
+
+  /// Balances, unreleased funds, totals and history (same data as the website
+  /// wallet page).
+  Future<Map<String, dynamic>> walletOverview(String token) async {
+    final json = await _getJson(
+      'wallet_accounts.php',
+      query: const <String, String?>{'action': 'overview'},
+      token: token,
+    );
+    return _dataObject(json);
+  }
+
+  /// [idempotencyKey] must be the same for retries of one request, so a
+  /// double tap or a retried network call never creates two withdrawals.
+  Future<Map<String, dynamic>> requestWithdrawal({
+    required String token,
+    required double amount,
+    required String payoutMethod,
+    required String payoutDetails,
+    required String idempotencyKey,
+  }) {
+    return _postJson(
+      'withdrawal_requests.php',
+      query: const <String, String?>{'action': 'request'},
+      token: token,
+      body: <String, dynamic>{
+        'amount': amount,
+        'payout_method': payoutMethod,
+        'payout_details': payoutDetails,
+        'idempotency_key': idempotencyKey,
+      },
+    );
+  }
+
+  Future<void> convertGifts({required String token, required double amount}) async {
+    await _postJson(
+      'wallet_accounts.php',
+      query: const <String, String?>{'action': 'convert_gifts'},
+      token: token,
+      body: <String, dynamic>{'amount': amount},
+    );
+  }
+
+  /// Asks the server to re-check a top-up with Paystack.
+  Future<Map<String, dynamic>> verifyTopup({
+    required String token,
+    required String reference,
+  }) async {
+    final json = await _postJson(
+      'wallet_topups.php',
+      query: const <String, String?>{'action': 'verify'},
+      token: token,
+      body: <String, dynamic>{'reference': reference},
+    );
+    return _dataObject(json);
+  }
+
+  Future<bool> setWalletBalanceVisible({
+    required String token,
+    required bool visible,
+  }) async {
+    final json = await _postJson(
+      'wallet_accounts.php',
+      query: const <String, String?>{'action': 'privacy'},
+      token: token,
+      body: <String, dynamic>{'show_wallet_balance': visible},
+    );
+    return _dataObject(json)['show_wallet_balance'] == true;
+  }
+
+  Map<String, dynamic> _dataObject(Map<String, dynamic> json) {
+    final data = json['data'];
+    if (data is Map<String, dynamic>) {
+      return data;
+    }
+    if (data is Map) {
+      return Map<String, dynamic>.from(data);
+    }
+    return const <String, dynamic>{};
   }
 
   Future<List<Map<String, dynamic>>> postComments({
@@ -503,16 +822,120 @@ class ApiService {
     throw const ApiException('The server returned an invalid profile payload.');
   }
 
+  /// Registers this device's FCM token for the signed-in user.
+  Future<void> registerDevice({
+    required String token,
+    required String deviceToken,
+    String platform = 'android',
+  }) async {
+    await _postJson(
+      'users.php',
+      query: const <String, String?>{'action': 'register_device'},
+      token: token,
+      body: <String, dynamic>{'token': deviceToken, 'platform': platform},
+    );
+  }
+
+  /// Server-side part of logout: detaches this device's push token from the
+  /// account so the signed-out device stops receiving its notifications.
+  Future<void> logout({
+    required String token,
+    String? deviceToken,
+  }) async {
+    await _postJson(
+      'users.php',
+      query: const <String, String?>{'action': 'logout'},
+      token: token,
+      body: <String, dynamic>{
+        if (deviceToken != null && deviceToken.isNotEmpty)
+          'device_token': deviceToken,
+      },
+    );
+  }
+
+  Future<bool> engagementNotificationsEnabled(String token) async {
+    final json = await _getJson(
+      'users.php',
+      query: const <String, String?>{'action': 'notification_preferences'},
+      token: token,
+    );
+    return _readEngagementPreference(json);
+  }
+
+  Future<bool> setEngagementNotificationsEnabled({
+    required String token,
+    required bool enabled,
+  }) async {
+    final json = await _postJson(
+      'users.php',
+      query: const <String, String?>{'action': 'notification_preferences'},
+      token: token,
+      body: <String, dynamic>{'engagement_notifications_enabled': enabled},
+    );
+    return _readEngagementPreference(json);
+  }
+
+  bool _readEngagementPreference(Map<String, dynamic> json) {
+    final data = json['data'];
+    if (data is Map) {
+      final value = data['engagement_notifications_enabled'];
+      return value == true || value == 1 || value == '1';
+    }
+    throw const ApiException('The server returned invalid preferences.');
+  }
+
+  /// Root of the website that serves the API, e.g. `https://host/` for
+  /// `https://host/api/` or `http://127.0.0.1/Hookup/` for
+  /// `http://127.0.0.1/Hookup/api/`. Uploaded files live under it.
+  Uri get siteBaseUri => baseUri.resolve('../');
+
+  static const Set<String> _localHosts = <String>{
+    'localhost',
+    '127.0.0.1',
+    '10.0.2.2',
+    '::1',
+  };
+
+  /// Builds a loadable URL for an image reference returned by the API.
+  ///
+  /// Handles relative upload paths (`assets/uploads/...`), absolute URLs that
+  /// were stored with a development host (`http://localhost/Hookup/...`), and
+  /// leaves external URLs untouched. Returns an empty string for values that
+  /// cannot be loaded so callers show their fallback instead of throwing.
   String resolveMediaUrl(String rawUrl) {
-    final parsed = Uri.tryParse(rawUrl);
-    if (parsed == null || !parsed.hasScheme) {
-      return rawUrl;
+    final value = rawUrl.trim();
+    if (value.isEmpty) {
+      return '';
     }
 
-    final isLocalAsset =
-        parsed.host == 'localhost' || parsed.host == '127.0.0.1';
-    if (!isLocalAsset) {
-      return rawUrl;
+    final parsed = Uri.tryParse(value);
+    if (parsed == null) {
+      return '';
+    }
+
+    if (!parsed.hasScheme) {
+      final relative = _uploadRelativePath(value) ??
+          (value.startsWith('/') ? value.substring(1) : value);
+      return siteBaseUri.resolve(relative).toString();
+    }
+
+    if (parsed.scheme != 'http' && parsed.scheme != 'https') {
+      return '';
+    }
+
+    if (!_localHosts.contains(parsed.host) || parsed.host == baseUri.host) {
+      return value;
+    }
+
+    // A development host was stored in the database. Rebase our own uploads
+    // onto the site that serves the API. Keeping the original path would keep
+    // the local folder prefix (e.g. `/Hookup/`) that production does not have.
+    final uploadPath = _uploadRelativePath(parsed.path);
+    if (uploadPath != null) {
+      return siteBaseUri
+          .resolve(uploadPath)
+          .replace(query: parsed.hasQuery ? parsed.query : null)
+          .toString();
     }
 
     return parsed
@@ -522,6 +945,17 @@ class ApiService {
           port: baseUri.hasPort ? baseUri.port : null,
         )
         .toString();
+  }
+
+  static String? _uploadRelativePath(String path) {
+    const marker = 'assets/uploads/';
+    final index = path.indexOf(marker);
+    if (index < 0) {
+      return null;
+    }
+    final relative = path.substring(index);
+    final queryIndex = relative.indexOf('?');
+    return queryIndex < 0 ? relative : relative.substring(0, queryIndex);
   }
 
   /// Fetches raw rows from any known table endpoint without requiring a model.

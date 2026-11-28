@@ -1,11 +1,20 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'screens/authenticated_shell_screen.dart';
 import 'screens/guest_home_screen.dart';
 import 'services/api_service.dart';
+import 'services/notification_service.dart';
 import 'services/session_store.dart';
 
-void main() {
+/// Root navigator, used to drop every pushed route on logout so no
+/// authenticated screen remains reachable with the back button.
+final GlobalKey<NavigatorState> rootNavigatorKey = GlobalKey<NavigatorState>();
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Never blocks startup on failure: the app runs without push notifications
+  // when Firebase is not configured.
+  await NotificationService.instance.initialize();
   runApp(const HookupApp());
 }
 
@@ -15,6 +24,7 @@ class HookupApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: rootNavigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'Hookup',
       theme: ThemeData(
@@ -92,28 +102,47 @@ class _AuthGateState extends State<_AuthGate> {
   }
 
   Future<void> _logout() async {
+    final session = _session;
+
+    // Clear local credentials first so the session is gone even if the
+    // network calls below fail or the app is killed mid-logout.
     await _sessionStore.clear();
-    if (!mounted) {
-      return;
+    PaintingBinding.instance.imageCache.clear();
+
+    // Close dialogs, sheets and pushed screens (e.g. a member profile) that
+    // sit above the authenticated shell.
+    rootNavigatorKey.currentState?.popUntil((Route<dynamic> route) {
+      return route.isFirst;
+    });
+
+    if (mounted) {
+      setState(() => _session = null);
     }
-    setState(() => _session = null);
+
+    if (session != null) {
+      await NotificationService.instance.unregisterForLogout(
+        apiService: _apiService,
+        authToken: session.token,
+      );
+    }
   }
 
-  Future<bool> _handleRootBackPressed() async {
+  void _handleRootBackPressed(bool didPop, Object? result) {
+    if (didPop) {
+      return;
+    }
     final focusedNode = FocusManager.instance.primaryFocus;
     if (focusedNode != null && focusedNode.context != null) {
       focusedNode.unfocus();
-      return false;
     }
-
-    return false;
   }
 
   @override
   Widget build(BuildContext context) {
     if (_loading) {
-      return WillPopScope(
-        onWillPop: _handleRootBackPressed,
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: _handleRootBackPressed,
         child: const Scaffold(
           body: Center(child: CircularProgressIndicator()),
         ),
@@ -122,8 +151,9 @@ class _AuthGateState extends State<_AuthGate> {
 
     final session = _session;
     if (session != null) {
-      return WillPopScope(
-        onWillPop: _handleRootBackPressed,
+      return PopScope(
+        canPop: false,
+        onPopInvokedWithResult: _handleRootBackPressed,
         child: AuthenticatedShellScreen(
           user: session.user,
           token: session.token,
@@ -132,8 +162,9 @@ class _AuthGateState extends State<_AuthGate> {
       );
     }
 
-    return WillPopScope(
-      onWillPop: _handleRootBackPressed,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: _handleRootBackPressed,
       child: GuestHomeScreen(onAuthenticated: _handleAuthenticated),
     );
   }
