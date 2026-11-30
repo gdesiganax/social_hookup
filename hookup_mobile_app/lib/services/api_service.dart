@@ -403,11 +403,16 @@ class ApiService {
     return TransportQuote.fromJson(_dataObject(json));
   }
 
+  /// [fundingSource] 'wallet' takes the fare from the available balance and
+  /// holds it at once (send an [idempotencyKey] so a retry cannot pay twice);
+  /// 'paystack' returns a card checkout URL.
   Future<TransportPayment> initiateTransportPayment({
     required String token,
     required int recipientId,
     required double amount,
     int? conversationId,
+    String fundingSource = 'paystack',
+    String? idempotencyKey,
   }) async {
     final json = await _postJson(
       'transport_payments.php',
@@ -417,6 +422,8 @@ class ApiService {
         'recipient_id': recipientId,
         'amount': amount,
         if (conversationId != null) 'conversation_id': conversationId,
+        if (fundingSource == 'wallet') 'funding_source': 'wallet',
+        if (idempotencyKey != null) 'idempotency_key': idempotencyKey,
       },
     );
     return TransportPayment.fromJson(_dataObject(json));
@@ -439,7 +446,8 @@ class ApiService {
         .toList(growable: false);
   }
 
-  /// [action] is one of verify, confirm_arrival, dispute, cancel.
+  /// [action] is one of verify, confirm_arrival, dispute, cancel, accept,
+  /// reverse.
   Future<TransportPayment> transportPaymentAction({
     required String token,
     required String action,
@@ -700,6 +708,26 @@ class ApiService {
     );
   }
 
+  /// Returns the id of the one-to-one conversation with [userId], creating it
+  /// if this is the first message between the two members.
+  Future<int> startDirectConversation({
+    required String token,
+    required int userId,
+  }) async {
+    final json = await _postJson(
+      'conversations.php',
+      query: const <String, String?>{'action': 'direct'},
+      token: token,
+      body: <String, dynamic>{'user_id': userId},
+    );
+    final raw = json['conversation_id'];
+    final id = raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+    if (id == null || id <= 0) {
+      throw const ApiException('Could not open the conversation.');
+    }
+    return id;
+  }
+
   Future<List<Map<String, dynamic>>> conversationMembers({
     required String token,
     required int conversationId,
@@ -799,6 +827,206 @@ class ApiService {
       token: token,
       body: values,
     );
+  }
+
+  /// Shares an image or video on the member's profile (the website's profile
+  /// media upload). [visibility] is 'public' or 'private'.
+  Future<Map<String, dynamic>> uploadProfileMedia({
+    required String token,
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+    String caption = '',
+    String visibility = 'public',
+  }) async {
+    final json = await _postMultipart(
+      'profile_media.php',
+      query: const <String, String?>{'action': 'upload'},
+      token: token,
+      fields: <String, String>{'caption': caption.trim(), 'visibility': visibility},
+      fileField: 'media_file',
+      fileBytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+    );
+    return _dataObject(json);
+  }
+
+  /// The signed-in member's own uploads (public and private), newest first.
+  /// The generic profile_media endpoint only returns the caller's rows.
+  Future<List<Map<String, dynamic>>> myProfileMedia({
+    required String token,
+    int limit = 20,
+    int offset = 0,
+  }) {
+    return fetchRawArray(
+      'profile_media.php',
+      query: <String, String?>{'limit': limit.toString(), 'offset': offset.toString()},
+      token: token,
+    );
+  }
+
+  /// Changes the caption and/or visibility of one of your uploads.
+  Future<Map<String, dynamic>> updateProfileMedia({
+    required String token,
+    required int id,
+    required String caption,
+    required String visibility,
+  }) async {
+    final json = await _patchJson(
+      'profile_media.php',
+      query: <String, String?>{'id': id.toString()},
+      token: token,
+      body: <String, dynamic>{'caption': caption.trim(), 'visibility': visibility},
+    );
+    return _dataObject(json);
+  }
+
+  /// Deletes one of your uploads (owner only, enforced by the server).
+  Future<void> deleteProfileMedia({required String token, required int id}) async {
+    final uri = _buildUri(
+      _ensureEndpoint('profile_media.php'),
+      _queryWithToken(<String, String?>{'id': id.toString()}, token),
+    );
+    final response = await _send(() => _client.delete(uri, headers: _headers(token)));
+    _asObject(_decodeJson(response));
+  }
+
+  /// Public videos shared in the last 24 hours, newest first. Pass the
+  /// smallest id seen as [beforeId] for the next page.
+  Future<List<Map<String, dynamic>>> recentVideos({
+    required String token,
+    int limit = 10,
+    int? beforeId,
+  }) {
+    return fetchRawArray(
+      'profile_media.php',
+      query: <String, String?>{
+        'action': 'recent_videos',
+        'limit': limit.toString(),
+        if (beforeId != null) 'before_id': beforeId.toString(),
+      },
+      token: token,
+    );
+  }
+
+  /// One page of discovery profiles. Keep [seed] the same while paging so the
+  /// shuffled order does not change between pages.
+  Future<List<Profile>> discoveryProfilesPage({
+    required int limit,
+    required int offset,
+    required int seed,
+    String? city,
+  }) async {
+    final rows = await fetchRawArray(
+      'profiles.php',
+      query: <String, String?>{
+        'action': 'discovery',
+        'limit': limit.toString(),
+        'offset': offset.toString(),
+        'seed': seed.toString(),
+        if (city != null && city.isNotEmpty) 'city': city,
+      },
+    );
+    return rows.map(Profile.fromJson).toList(growable: false);
+  }
+
+  /// One page of the member's matches (same-city matches first when [city]
+  /// is given).
+  Future<List<Map<String, dynamic>>> myMatchesPage(
+    String token, {
+    required int limit,
+    required int offset,
+    String? city,
+  }) {
+    return fetchRawArray(
+      'matches.php',
+      query: <String, String?>{
+        'action': 'mine',
+        'limit': limit.toString(),
+        'offset': offset.toString(),
+        if (city != null && city.isNotEmpty) 'city': city,
+      },
+      token: token,
+    );
+  }
+
+  /// True when another member already uses [username] (the website rejects
+  /// duplicates; the generic profile update would fail on the unique key).
+  Future<bool> usernameTaken({
+    required String token,
+    required String username,
+    required int exceptUserId,
+  }) async {
+    final rows = await fetchRawArray(
+      'profiles.php',
+      query: <String, String?>{'username': username, 'limit': '5'},
+      token: token,
+    );
+    return rows.any((Map<String, dynamic> row) =>
+        int.tryParse('${row['user_id'] ?? ''}') != exceptUserId);
+  }
+
+  /// All interests members can pick (`interests.php`), as {id, name}.
+  Future<List<Map<String, dynamic>>> interestCatalog() {
+    return fetchRawArray('interests.php', query: const <String, String?>{'limit': '100'});
+  }
+
+  /// Names of the signed-in member's interests.
+  Future<List<String>> myInterestNames(String token) async {
+    final decoded = await _getDecoded('profile_interests.php', token: token);
+    final rows = _extractRows(decoded);
+    if (rows is! List) {
+      return const <String>[];
+    }
+    return rows.map((dynamic name) => name.toString()).toList(growable: false);
+  }
+
+  Future<void> addInterest({required String token, required int interestId}) async {
+    await _postJson(
+      'profile_interests.php',
+      token: token,
+      body: <String, dynamic>{'interest_id': interestId},
+    );
+  }
+
+  Future<void> removeInterest({required String token, required int interestId}) async {
+    final uri = _buildUri(
+      _ensureEndpoint('profile_interests.php'),
+      _queryWithToken(<String, String?>{'interest_id': interestId.toString()}, token),
+    );
+    final response = await _send(() => _client.delete(uri, headers: _headers(token)));
+    _asObject(_decodeJson(response));
+  }
+
+  String _ensureEndpoint(String endpointFile) {
+    _ensureAllowedEndpoint(endpointFile);
+    return endpointFile;
+  }
+
+  /// Uploads a new profile photo for the signed-in member and returns the
+  /// updated profile. The server checks the image type and size.
+  Future<Profile> uploadAvatar({
+    required String token,
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+  }) async {
+    final json = await _postMultipart(
+      'profiles.php',
+      query: const <String, String?>{'action': 'avatar'},
+      token: token,
+      fields: const <String, String>{},
+      fileField: 'avatar_file',
+      fileBytes: bytes,
+      filename: filename,
+      mimeType: mimeType,
+    );
+    final data = json['data'];
+    if (data is Map) {
+      return Profile.fromJson(Map<String, dynamic>.from(data));
+    }
+    throw const ApiException('The server returned an invalid profile payload.');
   }
 
   Future<Profile?> myProfile(String token) async {

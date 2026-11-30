@@ -10,11 +10,19 @@ class ShellScope extends InheritedWidget {
     required super.child,
     this.openNotifications,
     this.unreadNotifications = 0,
+    this.openConversation,
+    this.openRecentVideos,
   });
 
   final VoidCallback openMenu;
   final VoidCallback? openNotifications;
   final int unreadNotifications;
+
+  /// Shows the Messages tab with the given conversation open.
+  final ValueChanged<int>? openConversation;
+
+  /// Opens Recent Videos (public videos from the last 24 hours).
+  final VoidCallback? openRecentVideos;
 
   static ShellScope? maybeOf(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<ShellScope>();
@@ -24,6 +32,8 @@ class ShellScope extends InheritedWidget {
   bool updateShouldNotify(ShellScope oldWidget) =>
       openMenu != oldWidget.openMenu ||
       openNotifications != oldWidget.openNotifications ||
+      openConversation != oldWidget.openConversation ||
+      openRecentVideos != oldWidget.openRecentVideos ||
       unreadNotifications != oldWidget.unreadNotifications;
 }
 
@@ -43,7 +53,8 @@ Widget? shellMenuButton(BuildContext context) {
   );
 }
 
-/// Bell with unread badge for `AppBar.actions`; empty outside the shell.
+/// Recent Videos button and the bell with unread badge, for
+/// `AppBar.actions`; empty outside the shell.
 List<Widget> shellNotificationActions(BuildContext context) {
   final scope = ShellScope.maybeOf(context);
   final open = scope?.openNotifications;
@@ -51,7 +62,15 @@ List<Widget> shellNotificationActions(BuildContext context) {
     return const <Widget>[];
   }
   final count = scope.unreadNotifications;
+  final recentVideos = scope.openRecentVideos;
   return <Widget>[
+    if (recentVideos != null)
+      IconButton(
+        key: const Key('recent-videos-button'),
+        tooltip: 'Recent Videos',
+        onPressed: recentVideos,
+        icon: const Icon(Icons.video_library_outlined),
+      ),
     IconButton(
       tooltip: count > 0 ? 'Notifications ($count unread)' : 'Notifications',
       onPressed: open,

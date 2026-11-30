@@ -114,7 +114,9 @@ void main() {
               'is_read': false,
               'actor_id': 2,
               'actor_avatar_url': null,
+              // The API sends UTC with "Z".
               'created_at': DateTime.now()
+                  .toUtc()
                   .subtract(const Duration(minutes: 3))
                   .toIso8601String(),
             },

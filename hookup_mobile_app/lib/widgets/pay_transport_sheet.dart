@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/transport_payment.dart';
+import '../screens/wallet_screen.dart' show newIdempotencyKey;
 import '../services/api_service.dart';
 
 /// Bottom sheet where a member pays transport for someone in a conversation.
-/// Pops with the created [TransportPayment] (status "initiated") once the
-/// Paystack checkout is ready.
+/// Pops with the created [TransportPayment]: from the wallet it is already
+/// paid and held (status "awaiting_arrival"); by card it is "initiated" with
+/// a Paystack checkout URL.
 class PayTransportSheet extends StatefulWidget {
   const PayTransportSheet({
     super.key,
@@ -37,6 +39,13 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
   bool _quoting = false;
   bool _paying = false;
 
+  /// 'wallet' or 'paystack'.
+  String _method = 'wallet';
+  double? _availableBalance;
+
+  /// One key per sheet, reused when a failed request is retried.
+  final String _idempotencyKey = newIdempotencyKey();
+
   @override
   void initState() {
     super.initState();
@@ -55,6 +64,32 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
       }
       return others;
     });
+    _loadBalance();
+  }
+
+  Future<void> _loadBalance() async {
+    try {
+      final overview = await widget.apiService.walletOverview(widget.token);
+      final balance = double.tryParse('${overview['available_balance'] ?? ''}');
+      if (mounted) {
+        setState(() {
+          _availableBalance = balance;
+          if (balance == null) {
+            _method = 'paystack';
+          }
+        });
+      }
+    } on ApiException {
+      if (mounted) {
+        setState(() => _method = 'paystack');
+      }
+    }
+  }
+
+  bool get _walletCoversFare {
+    final quote = _quote;
+    final balance = _availableBalance;
+    return quote != null && balance != null && balance >= quote.amount;
   }
 
   @override
@@ -120,6 +155,8 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
         recipientId: recipientId,
         amount: quote.amount,
         conversationId: widget.conversationId,
+        fundingSource: _method,
+        idempotencyKey: _method == 'wallet' ? _idempotencyKey : null,
       );
       if (mounted) {
         Navigator.of(context).pop(payment);
@@ -184,7 +221,9 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
                 const SizedBox(height: 6),
                 const Text(
                   'Cover their ride to meet you. The money is held safely and '
-                  'only reaches them after they arrive and enter your arrival code.',
+                  'only reaches them after they arrive and enter your arrival code. '
+                  'If they haven\'t accepted it 24 hours after you pay, you can '
+                  'reverse it back to your wallet.',
                   style: TextStyle(color: Color(0xFF6B5961)),
                 ),
                 const SizedBox(height: 16),
@@ -241,6 +280,42 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
                   ),
                   onChanged: _onAmountChanged,
                 ),
+                const SizedBox(height: 12),
+                RadioGroup<String>(
+                  groupValue: _method,
+                  onChanged: (String? value) {
+                    if (!_paying && value != null) {
+                      setState(() => _method = value);
+                    }
+                  },
+                  child: Column(
+                    children: <Widget>[
+                      RadioListTile<String>(
+                        key: const Key('pay-from-wallet'),
+                        value: 'wallet',
+                        enabled: _availableBalance != null,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('Pay from wallet'),
+                        subtitle: Text(_availableBalance == null
+                            ? 'Wallet balance unavailable'
+                            : 'Available: ${formatNaira(_availableBalance!)} - no card fee'),
+                      ),
+                      const RadioListTile<String>(
+                        key: Key('pay-by-card'),
+                        value: 'paystack',
+                        contentPadding: EdgeInsets.zero,
+                        title: Text('Pay by card (Paystack)'),
+                        subtitle: Text('A card processing fee applies'),
+                      ),
+                    ],
+                  ),
+                ),
+                if (quote != null && _method == 'wallet' && !_walletCoversFare)
+                  const Text(
+                    'Your available balance is not enough for this fare. '
+                    'Fund your wallet or pay by card.',
+                    style: TextStyle(color: Color(0xFFD32F2F), fontSize: 12),
+                  ),
                 if (quote != null) ...<Widget>[
                   const SizedBox(height: 14),
                   Container(
@@ -260,17 +335,25 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
                         _line('They receive', formatNaira(quote.recipientAmount),
                             bold: true),
                         const Divider(),
-                        _line('Card processing fee',
-                            formatNaira(quote.processingFee)),
-                        _line('You pay', formatNaira(quote.payableAmount),
-                            bold: true),
+                        if (_method == 'wallet')
+                          _line('From your wallet', formatNaira(quote.amount),
+                              bold: true)
+                        else ...<Widget>[
+                          _line('Card processing fee',
+                              formatNaira(quote.processingFee)),
+                          _line('You pay', formatNaira(quote.payableAmount),
+                              bold: true),
+                        ],
                       ],
                     ),
                   ),
                 ],
                 const SizedBox(height: 16),
                 FilledButton.icon(
-                  onPressed: quote == null || _paying || _recipientId == null
+                  onPressed: quote == null ||
+                          _paying ||
+                          _recipientId == null ||
+                          (_method == 'wallet' && !_walletCoversFare)
                       ? null
                       : _pay,
                   icon: _paying
@@ -282,7 +365,9 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
                       : const Icon(Icons.lock_outline),
                   label: Text(quote == null
                       ? 'Enter an amount'
-                      : 'Pay ${formatNaira(quote.payableAmount)} with Paystack'),
+                      : _method == 'wallet'
+                          ? 'Pay ${formatNaira(quote.amount)} from wallet'
+                          : 'Pay ${formatNaira(quote.payableAmount)} with Paystack'),
                 ),
               ],
             ),

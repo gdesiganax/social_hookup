@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
 import '../widgets/profile_status.dart';
+import '../services/server_time.dart';
 
 /// In-app notification centre: everything that concerned the member, newest
 /// first. Tapping an item marks it read and opens the related screen.
@@ -311,7 +312,7 @@ class _NotificationTile extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      relativeTime(DateTime.tryParse('${item['created_at']}')),
+                      relativeTime(parseServerTime(item['created_at'])),
                       style: const TextStyle(fontSize: 12, color: Color(0xFF8A7A81)),
                     ),
                   ],

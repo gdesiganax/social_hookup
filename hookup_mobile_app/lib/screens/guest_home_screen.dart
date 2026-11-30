@@ -22,6 +22,7 @@ class GuestHomeScreen extends StatefulWidget {
     this.onOpenMessages,
     this.onOpenProfile,
     this.onAuthenticated,
+    this.actionBarEndInset = 0,
   });
 
   final bool isAuthenticated;
@@ -31,6 +32,10 @@ class GuestHomeScreen extends StatefulWidget {
   final VoidCallback? onOpenMessages;
   final VoidCallback? onOpenProfile;
   final Future<void> Function(AuthResult result)? onAuthenticated;
+
+  /// Extra space at the right end of the Pass / Meet bar, kept free for a
+  /// floating button placed there by the parent screen.
+  final double actionBarEndInset;
 
   @override
   State<GuestHomeScreen> createState() => _GuestHomeScreenState();
@@ -335,6 +340,7 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
                       _SwipeActions(
                         index: _currentIndex,
                         count: profiles.length,
+                        endInset: widget.actionBarEndInset,
                         onPass: _nextProfile,
                         onMeet: widget.isAuthenticated
                             ? widget.onOpenMatches ?? _goToLogin
@@ -831,17 +837,19 @@ class _SwipeActions extends StatelessWidget {
     required this.count,
     required this.onPass,
     required this.onMeet,
+    this.endInset = 0,
   });
 
   final int index;
   final int count;
+  final double endInset;
   final VoidCallback onPass;
   final VoidCallback onMeet;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 8, 24, 22),
+      padding: EdgeInsets.fromLTRB(24, 8, 24 + endInset, 22),
       child: Row(
         children: <Widget>[
           IconButton(

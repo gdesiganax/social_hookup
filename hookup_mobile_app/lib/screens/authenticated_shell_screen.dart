@@ -7,13 +7,16 @@ import '../models/user.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
 import '../services/share_service.dart';
+import '../widgets/share_media_sheet.dart';
 import '../widgets/shell_menu.dart';
 import 'dashboard_screen.dart';
 import 'guest_home_screen.dart';
 import 'matches_screen.dart';
 import 'messages_screen.dart';
+import 'my_uploads_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'recent_videos_screen.dart';
 import 'transport_payments_screen.dart';
 import 'wallet_screen.dart';
 
@@ -308,6 +311,56 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
     }
   }
 
+  /// Used by profile screens' Message button: back to the shell, then the
+  /// Messages tab opens the conversation.
+  void _openConversation(int conversationId) {
+    if (!mounted || _loggingOut) {
+      return;
+    }
+    Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
+    _select(3);
+    _openConversationRequest.value = conversationId;
+  }
+
+  /// Share a photo or video on your profile (same as the website's profile
+  /// media upload).
+  Future<void> _openShareMedia() async {
+    _closeMenu();
+    final row = await showShareMediaSheet(
+      context: context,
+      apiService: _apiService,
+      token: widget.token,
+    );
+    if (row == null || !mounted) {
+      return;
+    }
+    final isVideo = row['media_type'] == 'video';
+    final isPublic = (row['visibility'] ?? 'public') == 'public';
+    _showSnackBar(isVideo && isPublic
+        ? 'Video shared. It is on your profile and in Recent Videos for 24 hours.'
+        : '${isVideo ? 'Video' : 'Photo'} added to your profile.');
+  }
+
+  void _openRecentVideos() {
+    _closeMenu();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => RecentVideosScreen(
+          token: widget.token,
+          currentUserId: widget.user.id,
+          onOpenConversation: _openConversation,
+        ),
+      ),
+    );
+  }
+
+  void _openMyUploads() {
+    _closeMenu();
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => MyUploadsScreen(token: widget.token)),
+    );
+  }
+
   void _openWallet() {
     _closeMenu();
     Navigator.of(context).push(
@@ -447,6 +500,8 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
         onOpenMatches: () => _select(2),
         onOpenMessages: () => _select(3),
         onOpenProfile: () => _select(4),
+        // Room on the right of Pass / Meet for the Invite button.
+        actionBarEndInset: _inviteButtonInset,
       ),
       DashboardScreen(user: widget.user, token: widget.token),
       MatchesScreen(user: widget.user, token: widget.token),
@@ -462,6 +517,8 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
       openMenu: _openMenu,
       openNotifications: _openNotifications,
       unreadNotifications: _unreadNotifications,
+      openConversation: _openConversation,
+      openRecentVideos: _openRecentVideos,
       child: Scaffold(
         key: _scaffoldKey,
         drawer: _AppDrawer(
@@ -471,6 +528,7 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
           onShare: _shareApp,
           onOpenTransportPayments: _openTransportPayments,
           onOpenWallet: _openWallet,
+          onOpenMyUploads: _openMyUploads,
           onOpenNotifications: _openNotifications,
           unreadNotifications: _unreadNotifications,
           onLogout: _logout,
@@ -493,33 +551,46 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
               ),
           ],
         ),
+        // A small round button so it doesn't cover page controls. On Home it
+        // lines up with the Pass / Meet bar, which leaves room for it.
         // Hidden on Messages, where it would cover the message composer
         // ("Invite friends" stays in the menu there).
+        floatingActionButtonLocation: _selectedIndex == 0
+            ? const _RaisedEndFloat(_homeActionBarLift)
+            : FloatingActionButtonLocation.endFloat,
         floatingActionButton: _selectedIndex == 3 || _loggingOut
             ? null
-            : FloatingActionButton.extended(
+            : FloatingActionButton.small(
+                key: const Key('invite-fab'),
                 heroTag: 'share-app',
                 tooltip: 'Invite friends to ${AppConfig.appName}',
                 onPressed: _sharing ? null : _shareApp,
                 backgroundColor: const Color(0xFFE91E63),
                 foregroundColor: Colors.white,
-                icon: _sharing
+                child: _sharing
                     ? const SizedBox(
-                        width: 18,
-                        height: 18,
+                        width: 16,
+                        height: 16,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.share),
-                label: const Text('Invite'),
+                    : const Icon(Icons.share, size: 20),
               ),
+        // "Share" sits in the middle of the bar but is an action, not a tab:
+        // it opens the share sheet and the current tab stays selected.
         bottomNavigationBar: BottomNavigationBar(
-          currentIndex: _selectedIndex,
+          currentIndex: _navIndexForPage(_selectedIndex),
           type: BottomNavigationBarType.fixed,
           selectedItemColor: const Color(0xFFE91E63),
-          onTap: _select,
+          onTap: (int navIndex) {
+            if (navIndex == _shareNavIndex) {
+              _openShareMedia();
+            } else {
+              _select(_pageForNavIndex(navIndex));
+            }
+          },
           items: <BottomNavigationBarItem>[
             const BottomNavigationBarItem(
               icon: Icon(Icons.home_outlined),
@@ -536,6 +607,11 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
                 count: _newPostCount,
               ),
               label: 'Dashboard',
+            ),
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.add_photo_alternate_outlined, key: Key('nav-share-media')),
+              label: 'Share',
+              tooltip: 'Share a photo or video',
             ),
             const BottomNavigationBarItem(
               icon: Icon(Icons.favorite_border),
@@ -565,6 +641,36 @@ class _AuthenticatedShellScreenState extends State<AuthenticatedShellScreen>
   }
 }
 
+/// Position of the Share action in the bottom bar (between Dashboard and
+/// Matches). Pages keep their indexes: 0 Home, 1 Dashboard, 2 Matches,
+/// 3 Messages, 4 Profile.
+const int _shareNavIndex = 2;
+
+int _navIndexForPage(int page) => page >= _shareNavIndex ? page + 1 : page;
+
+int _pageForNavIndex(int navIndex) => navIndex > _shareNavIndex ? navIndex - 1 : navIndex;
+
+// Invite button geometry on Home. The small button is a 40 circle in a 48 tap
+// area, placed with the standard 16 margin. The Pass / Meet bar (24 side
+// padding, 22 bottom padding, 50-high Meet button) ends 12 before the circle,
+// and the button is raised 7 so its centre lines up with Meet's.
+const double _inviteButtonInset = 48;
+const double _homeActionBarLift = 7;
+
+/// [FloatingActionButtonLocation.endFloat], moved up by [lift].
+class _RaisedEndFloat extends FloatingActionButtonLocation {
+  const _RaisedEndFloat(this.lift);
+
+  final double lift;
+
+  @override
+  Offset getOffset(ScaffoldPrelayoutGeometry scaffoldGeometry) {
+    final offset =
+        FloatingActionButtonLocation.endFloat.getOffset(scaffoldGeometry);
+    return Offset(offset.dx, offset.dy - lift);
+  }
+}
+
 class _AppDrawer extends StatelessWidget {
   const _AppDrawer({
     required this.selectedIndex,
@@ -573,6 +679,7 @@ class _AppDrawer extends StatelessWidget {
     required this.onShare,
     required this.onOpenTransportPayments,
     required this.onOpenWallet,
+    required this.onOpenMyUploads,
     required this.onOpenNotifications,
     required this.unreadNotifications,
     required this.onLogout,
@@ -587,6 +694,7 @@ class _AppDrawer extends StatelessWidget {
   final VoidCallback onShare;
   final VoidCallback onOpenTransportPayments;
   final VoidCallback onOpenWallet;
+  final VoidCallback onOpenMyUploads;
   final VoidCallback onOpenNotifications;
   final int unreadNotifications;
   final VoidCallback onLogout;
@@ -649,6 +757,12 @@ class _AppDrawer extends StatelessWidget {
               ),
               title: const Text('Notifications'),
               onTap: onOpenNotifications,
+            ),
+            ListTile(
+              key: const Key('drawer-my-uploads'),
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('View My Uploads'),
+              onTap: onOpenMyUploads,
             ),
             ListTile(
               leading: const Icon(Icons.account_balance_wallet_outlined),

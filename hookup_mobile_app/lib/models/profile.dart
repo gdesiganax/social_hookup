@@ -1,3 +1,5 @@
+import '../services/server_time.dart';
+
 class Profile {
   const Profile({
     required this.userId,
@@ -108,6 +110,6 @@ class Profile {
     if (value == null || value == '') {
       return null;
     }
-    return DateTime.tryParse(value.toString().replaceFirst(' ', 'T'));
+    return parseServerTime(value);
   }
 }

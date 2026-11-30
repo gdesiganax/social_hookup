@@ -88,3 +88,54 @@ String _mimeTypeFor(String name, Uint8List bytes) {
   }
   return 'image/jpeg';
 }
+
+/// Largest video the server accepts (save_uploaded_media: 50MB).
+const int kMaxVideoBytes = 50 * 1024 * 1024;
+
+/// Lets the user choose a short video from the gallery. Returns null when the
+/// picker is dismissed.
+Future<PickedPostImage?> pickProfileVideo() async {
+  final file = await ImagePicker().pickVideo(
+    source: ImageSource.gallery,
+    maxDuration: const Duration(minutes: 1),
+  );
+  if (file == null) {
+    return null;
+  }
+  final bytes = await file.readAsBytes();
+  if (bytes.isEmpty) {
+    throw 'Could not read the selected video.';
+  }
+  return PickedPostImage(
+    name: file.name,
+    bytes: bytes,
+    mimeType: videoMimeTypeFor(file.name, bytes),
+  );
+}
+
+/// MP4 / MOV ("ftyp" box) or WebM (EBML header), else from the extension.
+String videoMimeTypeFor(String name, Uint8List bytes) {
+  if (bytes.length >= 12 &&
+      bytes[4] == 0x66 &&
+      bytes[5] == 0x74 &&
+      bytes[6] == 0x79 &&
+      bytes[7] == 0x70) {
+    final brand = String.fromCharCodes(bytes.sublist(8, 12));
+    return brand.startsWith('qt') ? 'video/quicktime' : 'video/mp4';
+  }
+  if (bytes.length >= 4 &&
+      bytes[0] == 0x1A &&
+      bytes[1] == 0x45 &&
+      bytes[2] == 0xDF &&
+      bytes[3] == 0xA3) {
+    return 'video/webm';
+  }
+  final lower = name.toLowerCase();
+  if (lower.endsWith('.webm')) {
+    return 'video/webm';
+  }
+  if (lower.endsWith('.mov')) {
+    return 'video/quicktime';
+  }
+  return 'video/mp4';
+}

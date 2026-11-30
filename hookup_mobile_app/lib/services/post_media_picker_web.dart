@@ -16,11 +16,21 @@ class PickedPostImage {
   final String mimeType;
 }
 
-Future<PickedPostImage?> pickPostImage() {
+Future<PickedPostImage?> pickPostImage() =>
+    _pickFile('image/jpeg,image/png,image/webp,image/gif', 'image');
+
+/// Largest video the server accepts (save_uploaded_media: 50MB).
+const int kMaxVideoBytes = 50 * 1024 * 1024;
+
+/// Lets the user choose a short video file.
+Future<PickedPostImage?> pickProfileVideo() =>
+    _pickFile('video/mp4,video/webm,video/quicktime', 'video');
+
+Future<PickedPostImage?> _pickFile(String accept, String kind) {
   final completer = Completer<PickedPostImage?>();
   final input = web.HTMLInputElement()
     ..type = 'file'
-    ..accept = 'image/jpeg,image/png,image/webp,image/gif'
+    ..accept = accept
     ..multiple = false;
 
   input.onChange.first.then((_) {
@@ -34,13 +44,13 @@ Future<PickedPostImage?> pickPostImage() {
     final reader = web.FileReader();
     web.EventStreamProviders.errorEvent.forTarget(reader).first.then((_) {
       if (!completer.isCompleted) {
-        completer.completeError('Could not read the selected image.');
+        completer.completeError('Could not read the selected $kind.');
       }
     });
     web.EventStreamProviders.loadEvent.forTarget(reader).first.then((_) {
       final result = reader.result;
       if (result == null || !result.isA<JSArrayBuffer>()) {
-        completer.completeError('Could not read the selected image.');
+        completer.completeError('Could not read the selected $kind.');
         return;
       }
       final bytes = (result as JSArrayBuffer).toDart.asUint8List();

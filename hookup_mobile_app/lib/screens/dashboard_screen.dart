@@ -10,6 +10,7 @@ import '../widgets/location_picker.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/shell_menu.dart';
 import 'member_profile_screen.dart';
+import '../services/server_time.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
@@ -366,11 +367,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _openProfile(Profile profile) {
+    final openConversation = ShellScope.maybeOf(context)?.openConversation;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => MemberProfileScreen(
           profile: profile,
           token: widget.token,
+          currentUserId: widget.user.id,
+          onOpenConversation: openConversation,
         ),
       ),
     );
@@ -951,7 +955,9 @@ class _PostTileState extends State<_PostTile> {
       'author_name',
       'email',
     ]);
-    final createdAt = _read(widget.post, <String>['created_at', 'updated_at']);
+    final postedAt =
+        parseServerTime(_read(widget.post, <String>['created_at', 'updated_at']));
+    final createdAt = postedAt == null ? '' : formatDateTime(postedAt);
     final avatarUrl = widget.apiService.resolveMediaUrl(
       _read(widget.post, <String>['avatar_url']),
     );
@@ -1260,7 +1266,7 @@ bool _isOnline(Map<String, dynamic> row) {
   if (raw.isEmpty) {
     return false;
   }
-  final seenAt = DateTime.tryParse(raw.replaceFirst(' ', 'T'));
+  final seenAt = parseServerTime(raw);
   if (seenAt == null) {
     return false;
   }

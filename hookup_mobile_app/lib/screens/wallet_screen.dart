@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import '../models/transport_payment.dart' show formatNaira;
 import '../services/api_service.dart';
 import '../services/payment_launcher.dart';
+import '../services/server_time.dart';
 
 /// Wallet: balances, unreleased funds, totals and history from the same
 /// backend records as the website wallet page, plus funding, withdrawals and
@@ -324,12 +325,8 @@ class _WalletScreenState extends State<WalletScreen> with WidgetsBindingObserver
   }
 
   static String _date(dynamic value) {
-    final date = DateTime.tryParse('${value ?? ''}');
-    if (date == null) {
-      return '';
-    }
-    const months = <String>['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return '${date.day} ${months[date.month - 1]} ${date.year}';
+    final date = parseServerTime(value);
+    return date == null ? '' : formatDate(date);
   }
 
   static String _joinParts(List<String?> parts) => parts
@@ -348,6 +345,7 @@ class _BalanceGrid extends StatelessWidget {
       ('Available balance', 'available_balance', 'Can be withdrawn or spent'),
       ('Unreleased transport', 'unreleased_transport', 'Awaiting arrival or review'),
       ('Pending withdrawal', 'pending_withdrawal', 'Requested, awaiting payout'),
+      ('Held for transport', 'held_transport', 'Fares you paid, held until arrival'),
       ('Gift balance', 'gift_balance', 'Convert to cash to withdraw'),
       ('Total funded', 'total_funded', 'Successful top-ups'),
       ('Total withdrawn', 'total_withdrawn', 'Paid withdrawals'),

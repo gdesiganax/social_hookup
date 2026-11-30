@@ -37,8 +37,7 @@ flutter build apk --release --dart-define=PLAY_STORE_URL=https://play.google.com
 The app builds and runs without Firebase; push notifications are just disabled. To enable them:
 
 1. Create a Firebase project and add an Android app whose package name matches
-   `applicationId` in `android/app/build.gradle` (currently `com.example.testing`; change it to
-   your real id before publishing).
+   `applicationId` in `android/app/build.gradle` (currently `com.hookuplob.telegram`).
 2. Download `google-services.json` into `android/app/`. The Gradle build applies the
    Google Services plugin automatically when the file exists.
 3. On the server, create a service account key (Firebase console → Project settings → Service

@@ -1,17 +1,21 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/transport_payment.dart';
 import '../services/api_service.dart';
 import '../services/payment_launcher.dart';
+import '../services/server_time.dart';
 
 /// Transport payments the member made or received, with the actions each
-/// side can take (complete payment, show arrival code, confirm arrival,
-/// dispute).
+/// side can take (complete payment, show arrival code, accept, confirm
+/// arrival, reverse after 24 hours, dispute).
 class TransportPaymentsScreen extends StatefulWidget {
-  const TransportPaymentsScreen({super.key, required this.token});
+  const TransportPaymentsScreen({super.key, required this.token, this.apiService});
 
   final String token;
+  final ApiService? apiService;
 
   @override
   State<TransportPaymentsScreen> createState() =>
@@ -20,11 +24,19 @@ class TransportPaymentsScreen extends StatefulWidget {
 
 class _TransportPaymentsScreenState extends State<TransportPaymentsScreen>
     with WidgetsBindingObserver {
-  final _apiService = ApiService();
+  late final ApiService _apiService = widget.apiService ?? ApiService();
   List<TransportPayment> _payments = const <TransportPayment>[];
   String? _error;
   bool _loading = true;
   final Set<int> _busy = <int>{};
+
+  /// Seconds counted since the list was loaded. Reversal countdowns subtract
+  /// this from the server's seconds-left value, so the phone's clock setting
+  /// does not matter. (Timers pause in the background; the list reloads from
+  /// the server when the app resumes.)
+  int _elapsedSeconds = 0;
+  Timer? _ticker;
+  bool _reloadingAfterCountdown = false;
 
   @override
   void initState() {
@@ -35,8 +47,32 @@ class _TransportPaymentsScreenState extends State<TransportPaymentsScreen>
 
   @override
   void dispose() {
+    _ticker?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _startTicker() {
+    _ticker?.cancel();
+    final counting = _payments.any((TransportPayment p) =>
+        p.reversalStatus == 'locked' && (p.secondsUntilReversible ?? 0) > 0);
+    if (!counting) {
+      return;
+    }
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        return;
+      }
+      setState(() => _elapsedSeconds += 1);
+      // When a countdown reaches zero, ask the server (it decides).
+      final finished = _payments.any((TransportPayment p) =>
+          p.reversalStatus == 'locked' &&
+          (p.secondsUntilReversible ?? 0) - _elapsedSeconds <= 0);
+      if (finished && !_reloadingAfterCountdown) {
+        _reloadingAfterCountdown = true;
+        _load().whenComplete(() => _reloadingAfterCountdown = false);
+      }
+    });
   }
 
   /// Returning from the Paystack page: check unpaid payments again.
@@ -58,7 +94,9 @@ class _TransportPaymentsScreenState extends State<TransportPaymentsScreen>
         setState(() {
           _payments = payments;
           _loading = false;
+          _elapsedSeconds = 0;
         });
+        _startTicker();
       }
     } on ApiException catch (error) {
       if (mounted) {
@@ -244,6 +282,38 @@ class _TransportPaymentsScreenState extends State<TransportPaymentsScreen>
     );
   }
 
+  Future<void> _reverse(TransportPayment payment) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Reverse payment?'),
+        content: Text(
+          '${payment.counterpartyName ?? 'The recipient'} has not accepted this '
+          'payment. ${formatNaira(payment.quote.amount)} will go back to your '
+          'available wallet balance.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Keep payment'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Reverse'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) {
+      return;
+    }
+    await _run(
+      payment,
+      'reverse',
+      success: '${formatNaira(payment.quote.amount)} is back in your wallet.',
+    );
+  }
+
   void _show(String message) {
     if (!mounted) {
       return;
@@ -318,6 +388,13 @@ class _TransportPaymentsScreenState extends State<TransportPaymentsScreen>
             onCancel: () => _run(payment, 'cancel', success: 'Payment cancelled.'),
             onConfirmArrival: () => _confirmArrival(payment),
             onDispute: () => _dispute(payment),
+            onAccept: () => _run(
+              payment,
+              'accept',
+              success: 'Payment accepted. Ask for the arrival code when you arrive.',
+            ),
+            onReverse: () => _reverse(payment),
+            elapsedSeconds: _elapsedSeconds,
           );
         },
       ),
@@ -334,6 +411,9 @@ class _TransportPaymentCard extends StatelessWidget {
     required this.onCancel,
     required this.onConfirmArrival,
     required this.onDispute,
+    required this.onAccept,
+    required this.onReverse,
+    required this.elapsedSeconds,
   });
 
   final TransportPayment payment;
@@ -343,6 +423,9 @@ class _TransportPaymentCard extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onConfirmArrival;
   final VoidCallback onDispute;
+  final VoidCallback onAccept;
+  final VoidCallback onReverse;
+  final int elapsedSeconds;
 
   Color get _statusColor {
     switch (payment.status) {
@@ -385,19 +468,25 @@ class _TransportPaymentCard extends StatelessWidget {
                     style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: _statusColor.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Text(
-                    payment.statusLabel,
-                    style: TextStyle(
-                      color: _statusColor,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                const SizedBox(width: 6),
+                // Long labels ("Accepted - awaiting arrival") wrap instead
+                // of overflowing the row.
+                Flexible(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: _statusColor.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      payment.statusLabel,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: _statusColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ),
@@ -416,8 +505,22 @@ class _TransportPaymentCard extends StatelessWidget {
             ),
             if (payment.isPayer)
               _AmountRow(
-                'You were charged (incl. ${formatNaira(quote.processingFee)} processing)',
+                payment.paidFromWallet
+                    ? 'Paid from your wallet'
+                    : 'You were charged (incl. ${formatNaira(quote.processingFee)} processing)',
                 formatNaira(quote.payableAmount),
+              ),
+            if (payment.paidAt != null)
+              _AmountRow('Paid', formatDateTime(payment.paidAt!)),
+            if (payment.acceptedAt != null)
+              _AmountRow('Accepted', formatDateTime(payment.acceptedAt!)),
+            if (payment.reversedAt != null)
+              _AmountRow("Reversed to payer's wallet", formatDateTime(payment.reversedAt!)),
+            if (payment.isAwaitingArrival && payment.reversalStatus != null)
+              _ReversalNotice(
+                payment: payment,
+                name: name,
+                elapsedSeconds: elapsedSeconds,
               ),
             if (code != null) ...<Widget>[
               const SizedBox(height: 12),
@@ -515,6 +618,18 @@ class _TransportPaymentCard extends StatelessWidget {
     if (payment.isAwaitingArrival) {
       return <Widget>[
         TextButton(onPressed: onDispute, child: const Text('Report a problem')),
+        if (payment.canReverse)
+          OutlinedButton(
+            key: Key('reverse-${payment.id}'),
+            onPressed: onReverse,
+            child: const Text('Reverse to my wallet'),
+          ),
+        if (payment.canAccept)
+          OutlinedButton(
+            key: Key('accept-${payment.id}'),
+            onPressed: onAccept,
+            child: const Text('Accept'),
+          ),
         if (!payment.isPayer)
           FilledButton(
             onPressed: onConfirmArrival,
@@ -550,6 +665,77 @@ class _AmountRow extends StatelessWidget {
         children: <Widget>[
           Expanded(child: Text(label, style: style)),
           Text(value, style: style),
+        ],
+      ),
+    );
+  }
+}
+
+/// Reversal state for both sides, from the server's values. While locked it
+/// counts down the server's seconds-left using elapsed time only.
+class _ReversalNotice extends StatelessWidget {
+  const _ReversalNotice({
+    required this.payment,
+    required this.name,
+    required this.elapsedSeconds,
+  });
+
+  final TransportPayment payment;
+  final String name;
+  final int elapsedSeconds;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = payment.reversalStatus;
+    final at = payment.reversibleAt;
+    final left = Duration(
+      seconds: (payment.secondsUntilReversible ?? 0) - elapsedSeconds,
+    );
+    final String text;
+    final IconData icon;
+    var highlight = false;
+    if (status == 'accepted') {
+      icon = Icons.check_circle_outline;
+      text = payment.isPayer
+          ? '$name accepted this payment, so it can no longer be reversed. '
+              'Use Report a problem if something goes wrong.'
+          : "You accepted this payment. Enter the payer's arrival code when "
+              'you arrive to receive the money.';
+    } else if (status == 'locked') {
+      icon = Icons.hourglass_top;
+      final when = at == null ? '' : ' (${formatDateTime(at)})';
+      final countdown = left.inSeconds > 0
+          ? '${formatCountdown(left)} left'
+          : 'checking...';
+      text = payment.isPayer
+          ? "If $name hasn't accepted in $countdown$when, you can reverse it "
+              'back to your wallet.'
+          : 'Accept to claim this payment. If you don\'t accept in '
+              '$countdown$when, $name can reverse it.';
+    } else {
+      icon = Icons.undo;
+      highlight = true;
+      text = payment.isPayer
+          ? "$name hasn't accepted within 24 hours. You can reverse it and get "
+              '${formatNaira(payment.quote.amount)} back in your wallet.'
+          : "You haven't accepted this payment and $name can now reverse it. "
+              'Accept to claim it.';
+    }
+    return Container(
+      key: Key('reversal-${payment.id}'),
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: highlight ? const Color(0xFFFFF8E1) : const Color(0xFFF7F2F4),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(icon, size: 18, color: const Color(0xFF6B5961)),
+          const SizedBox(width: 8),
+          Expanded(child: Text(text, style: const TextStyle(fontSize: 12))),
         ],
       ),
     );

@@ -1,4 +1,4 @@
-package com.example.testing
+package com.hookuplob.telegram
 
 import android.content.ActivityNotFoundException
 import android.content.Intent

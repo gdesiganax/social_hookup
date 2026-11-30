@@ -17,7 +17,7 @@ if (file('google-services.json').exists()) {
 }
 
 android {
-    namespace "com.example.testing"
+    namespace "com.hookuplob.telegram"
     // flutter_local_notifications and its AndroidX dependencies require
     // compiling against 37+ (Flutter's default is currently 36).
     compileSdk 37
@@ -36,7 +36,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId "com.example.testing"
+        applicationId "com.hookuplob.telegram"
         // You can update the following values to match your application needs.
         // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-build-configuration.
         // Firebase Messaging requires API 19+; 21 also avoids legacy multidex.

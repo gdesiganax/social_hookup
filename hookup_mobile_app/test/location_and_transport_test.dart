@@ -300,6 +300,9 @@ void main() {
     expect(find.text('NGN 4,500.00'), findsOneWidget);
     expect(find.text('Pay NGN 5,150.00 with Paystack'), findsOneWidget);
 
+    // The sheet now also offers "Pay from wallet"; scroll to the button.
+    await tester.ensureVisible(find.text('Pay NGN 5,150.00 with Paystack'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pay NGN 5,150.00 with Paystack'));
     await tester.pumpAndSettle();
 

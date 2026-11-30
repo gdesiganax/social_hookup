@@ -1,3 +1,5 @@
+import '../services/server_time.dart';
+
 double _toDouble(dynamic value) {
   if (value is num) {
     return value.toDouble();
@@ -66,6 +68,15 @@ class TransportPayment {
     this.disputeReason,
     this.resolutionNote,
     this.createdAt,
+    this.fundingSource = 'paystack',
+    this.paidAt,
+    this.acceptedAt,
+    this.reversedAt,
+    this.reversibleAt,
+    this.reversalStatus,
+    this.secondsUntilReversible,
+    this.canReverse = false,
+    this.canAccept = false,
   });
 
   final int id;
@@ -88,7 +99,27 @@ class TransportPayment {
   final String? resolutionNote;
   final DateTime? createdAt;
 
+  /// 'wallet' (taken from the available balance) or 'paystack' (card).
+  final String fundingSource;
+  final DateTime? paidAt;
+  final DateTime? acceptedAt;
+  final DateTime? reversedAt;
+
+  /// When the payer may reverse (paid_at + 24 h, server time).
+  final DateTime? reversibleAt;
+
+  /// Server-computed: locked (within 24 h), available, accepted or closed.
+  final String? reversalStatus;
+
+  /// Seconds left until reversal opens, from the server clock. The app only
+  /// counts this down; it never compares with the phone's clock.
+  final int? secondsUntilReversible;
+  final bool canReverse;
+  final bool canAccept;
+
   bool get isPayer => role == 'payer';
+  bool get paidFromWallet => fundingSource == 'wallet';
+  bool get isAccepted => acceptedAt != null;
   bool get isAwaitingPayment => status == 'initiated';
   bool get isAwaitingArrival => status == 'awaiting_arrival';
 
@@ -108,7 +139,18 @@ class TransportPayment {
           : _toInt(json['code_attempts_left']),
       disputeReason: _toText(json['dispute_reason']),
       resolutionNote: _toText(json['resolution_note']),
-      createdAt: DateTime.tryParse((json['created_at'] ?? '').toString()),
+      createdAt: parseServerTime(json['created_at']),
+      fundingSource: (json['funding_source'] ?? 'paystack').toString(),
+      paidAt: parseServerTime(json['paid_at']),
+      acceptedAt: parseServerTime(json['accepted_at']),
+      reversedAt: parseServerTime(json['reversed_at']),
+      reversibleAt: parseServerTime(json['reversible_at']),
+      reversalStatus: _toText(json['reversal_status']),
+      secondsUntilReversible: json['seconds_until_reversible'] == null
+          ? null
+          : _toInt(json['seconds_until_reversible']),
+      canReverse: json['can_reverse'] == true,
+      canAccept: json['can_accept'] == true,
     );
   }
 }

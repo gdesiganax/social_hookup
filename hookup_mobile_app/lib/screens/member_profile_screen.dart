@@ -10,19 +10,80 @@ class MemberProfileScreen extends StatefulWidget {
     super.key,
     required this.profile,
     required this.token,
+    this.currentUserId,
+    this.isMatch = false,
+    this.onOpenConversation,
+    this.apiService,
   });
 
   final Profile profile;
   final String token;
+
+  /// The signed-in member; the Message button is hidden on their own profile.
+  final int? currentUserId;
+
+  /// True when opened from "Your matches".
+  final bool isMatch;
+
+  /// Opens the chat with the given conversation id (the shell's Messages
+  /// tab). When null, the conversation is still created and the member is
+  /// told to find it in Messages.
+  final ValueChanged<int>? onOpenConversation;
+
+  final ApiService? apiService;
 
   @override
   State<MemberProfileScreen> createState() => _MemberProfileScreenState();
 }
 
 class _MemberProfileScreenState extends State<MemberProfileScreen> {
-  final _apiService = ApiService();
+  late final ApiService _apiService = widget.apiService ?? ApiService();
   late Future<List<Map<String, dynamic>>> _mediaFuture;
   late Future<Map<String, dynamic>> _walletFuture;
+  bool _openingChat = false;
+
+  bool get _canMessage =>
+      widget.profile.userId > 0 &&
+      widget.profile.userId != widget.currentUserId;
+
+  /// Finds the existing one-to-one chat (or starts one) and opens it.
+  Future<void> _message() async {
+    if (_openingChat) {
+      return;
+    }
+    setState(() => _openingChat = true);
+    try {
+      final conversationId = await _apiService.startDirectConversation(
+        token: widget.token,
+        userId: widget.profile.userId,
+      );
+      if (!mounted) {
+        return;
+      }
+      final open = widget.onOpenConversation;
+      if (open != null) {
+        open(conversationId);
+        return;
+      }
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(
+          content: Text(
+            'Chat with ${widget.profile.displayName} is ready in Messages.',
+          ),
+        ));
+    } on ApiException catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(error.message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _openingChat = false);
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -86,6 +147,37 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
               style: const TextStyle(color: Color(0xFF6B5961)),
             ),
           ),
+          if (_canMessage) ...<Widget>[
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 50,
+              child: ElevatedButton.icon(
+                key: const Key('member-profile-message'),
+                onPressed: _openingChat ? null : _message,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFE91E63),
+                  foregroundColor: Colors.white,
+                ),
+                icon: _openingChat
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.chat_bubble_outline),
+                label: Text(
+                  widget.isMatch
+                      ? 'Message your match'
+                      : 'Message ${profile.displayName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 18),
           Text(profile.bio),
           const SizedBox(height: 22),

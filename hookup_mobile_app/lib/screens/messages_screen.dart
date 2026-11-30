@@ -8,6 +8,7 @@ import '../widgets/pay_transport_sheet.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/shell_menu.dart';
 import 'transport_payments_screen.dart';
+import '../services/server_time.dart';
 
 class MessagesScreen extends StatefulWidget {
   const MessagesScreen({
@@ -312,6 +313,17 @@ class _MessagesScreenState extends State<MessagesScreen> {
       return;
     }
 
+    if (payment.paidFromWallet) {
+      _showMessage('${formatNaira(payment.quote.amount)} is held from your wallet. '
+          'Give your arrival code when they arrive.');
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => TransportPaymentsScreen(token: widget.token),
+        ),
+      );
+      return;
+    }
+
     final url = payment.authorizationUrl;
     final opened = url != null && await openPaymentUrl(url);
     if (!mounted) {
@@ -414,13 +426,21 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           return Text(title);
                         },
                       ),
-                      subtitle:
-                          Text(_messagePreview(_read(conversation, <String>[
-                        'last_message',
-                        'updated_at',
-                        'created_at',
-                      ]))),
-                      trailing: const Icon(Icons.chevron_right),
+                      subtitle: Text(
+                        _read(conversation, <String>['last_message']).isEmpty
+                            ? 'No messages yet'
+                            : _messagePreview(
+                                _read(conversation, <String>['last_message'])),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      trailing: _ConversationTime(
+                        time: parseServerTime(_read(conversation, <String>[
+                          'last_message_at',
+                          'updated_at',
+                          'created_at',
+                        ])),
+                      ),
                       onTap: () => _selectConversation(conversation),
                     ),
                   );
@@ -469,10 +489,18 @@ class _MessagesScreenState extends State<MessagesScreen> {
                   final senderId =
                       int.tryParse((message['sender_id'] ?? '').toString());
                   final mine = senderId == widget.user.id;
+                  // Server times are UTC; shown in the phone's time zone.
+                  final chronological = messages.length - index - 1;
+                  final sentAt = parseServerTime(message['created_at']);
+                  final previousSentAt = chronological == 0
+                      ? null
+                      : parseServerTime(messages[chronological - 1]['created_at']);
+                  final showDay = sentAt != null &&
+                      (previousSentAt == null || !isSameDay(sentAt, previousSentAt));
                   final avatarUrl = _apiService.resolveMediaUrl(
                     _read(message, <String>['avatar_url']),
                   );
-                  return Align(
+                  final bubble = Align(
                     alignment:
                         mine ? Alignment.centerRight : Alignment.centerLeft,
                     child: Row(
@@ -498,17 +526,48 @@ class _MessagesScreenState extends State<MessagesScreen> {
                                 : const Color(0xFFFFFFFF),
                             child: Padding(
                               padding: const EdgeInsets.all(12),
-                              child: Text(
-                                _messageText(message),
-                                style: TextStyle(
-                                  color: mine ? Colors.white : Colors.black87,
-                                ),
+                              child: Column(
+                                crossAxisAlignment: mine
+                                    ? CrossAxisAlignment.end
+                                    : CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Text(
+                                    _messageText(message),
+                                    style: TextStyle(
+                                      color: mine ? Colors.white : Colors.black87,
+                                    ),
+                                  ),
+                                  if (sentAt != null)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: Text(
+                                        formatClockTime(sentAt),
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: mine
+                                              ? Colors.white70
+                                              : const Color(0xFF6B5961),
+                                        ),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ),
                           ),
                         ),
                       ],
                     ),
+                  );
+                  if (!showDay) {
+                    return bubble;
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      _DaySeparator(label: formatDayLabel(sentAt)),
+                      bubble,
+                    ],
                   );
                 },
               );
@@ -923,7 +982,7 @@ bool _isOnline(Map<String, dynamic> row) {
   if (raw.isEmpty) {
     return false;
   }
-  final seenAt = DateTime.tryParse(raw.replaceFirst(' ', 'T'));
+  final seenAt = parseServerTime(raw);
   if (seenAt == null) {
     return false;
   }
@@ -950,4 +1009,56 @@ IconData _giftIcon(Map<String, dynamic> gift) {
 String _money(dynamic value) {
   final amount = double.tryParse(value?.toString() ?? '') ?? 0;
   return 'NGN ${amount.toStringAsFixed(0)}';
+}
+
+/// "Today" / "Yesterday" / date chip between messages from different days.
+class _DaySeparator extends StatelessWidget {
+  const _DaySeparator({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFFF1E7EC),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12, color: Color(0xFF6B5961)),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Last activity in the conversation list: time today, otherwise the day.
+class _ConversationTime extends StatelessWidget {
+  const _ConversationTime({required this.time});
+
+  final DateTime? time;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = time;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (value != null)
+          Text(
+            isSameDay(value, DateTime.now())
+                ? formatClockTime(value)
+                : formatDayLabel(value),
+            style: const TextStyle(fontSize: 12, color: Color(0xFF6B5961)),
+          ),
+        const Icon(Icons.chevron_right),
+      ],
+    );
+  }
 }

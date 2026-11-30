@@ -1,3 +1,5 @@
+import '../services/server_time.dart';
+
 /// Safe representation of a row returned from the `users` table.
 ///
 /// PHP/PDO often serializes numeric and datetime values as strings, so parsing
@@ -127,6 +129,6 @@ class User {
 
     // MySQL DATETIME values arrive as "YYYY-MM-DD HH:MM:SS"; Dart expects a
     // "T" separator for reliable parsing on every platform.
-    return DateTime.tryParse(value.toString().replaceFirst(' ', 'T'));
+    return parseServerTime(value);
   }
 }
