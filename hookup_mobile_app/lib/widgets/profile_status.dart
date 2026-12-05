@@ -10,6 +10,8 @@ class ProfileAvatar extends StatelessWidget {
     required this.isOnline,
     required this.isVerified,
     this.radius = 24,
+    this.onTap,
+    this.tooltip,
   });
 
   final String imageUrl;
@@ -17,8 +19,37 @@ class ProfileAvatar extends StatelessWidget {
   final bool isVerified;
   final double radius;
 
+  /// Makes the photo tappable (e.g. to open the member's profile).
+  final VoidCallback? onTap;
+
+  /// Accessibility label / long-press hint used with [onTap].
+  final String? tooltip;
+
   @override
   Widget build(BuildContext context) {
+    final avatar = _buildAvatar();
+    final onTap = this.onTap;
+    if (onTap == null) {
+      return avatar;
+    }
+    final tappable = Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: avatar,
+      ),
+    );
+    final label = tooltip;
+    return Semantics(
+      button: true,
+      label: label,
+      child:
+          label == null ? tappable : Tooltip(message: label, child: tappable),
+    );
+  }
+
+  Widget _buildAvatar() {
     return SizedBox(
       width: radius * 2,
       height: radius * 2,

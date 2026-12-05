@@ -7,6 +7,7 @@ import '../services/payment_launcher.dart';
 import '../widgets/pay_transport_sheet.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/shell_menu.dart';
+import 'member_profile_screen.dart';
 import 'transport_payments_screen.dart';
 import '../services/server_time.dart';
 
@@ -39,6 +40,8 @@ class _MessagesScreenState extends State<MessagesScreen> {
   Map<String, dynamic>? _selectedConversation;
   final Map<int, Future<String>> _conversationTitleFutures =
       <int, Future<String>>{};
+  final Map<int, Future<Map<String, dynamic>?>> _otherMemberFutures =
+      <int, Future<Map<String, dynamic>?>>{};
   bool _sending = false;
   bool _funding = false;
 
@@ -141,6 +144,24 @@ class _MessagesScreenState extends State<MessagesScreen> {
   }
 
   Future<String> _loadConversationTitle(int conversationId) async {
+    final member = await _otherMemberFuture(conversationId);
+    if (member == null) {
+      return 'Conversation';
+    }
+    final title = _conversationTitleFromRow(member);
+    return title.isEmpty ? 'Conversation' : title;
+  }
+
+  /// The other person in a conversation (their name, photo and id), loaded
+  /// once per conversation and shared by the title and the list photo.
+  Future<Map<String, dynamic>?> _otherMemberFuture(int conversationId) {
+    return _otherMemberFutures.putIfAbsent(
+      conversationId,
+      () => _loadOtherMember(conversationId),
+    );
+  }
+
+  Future<Map<String, dynamic>?> _loadOtherMember(int conversationId) async {
     try {
       final members = await _apiService.conversationMembers(
         token: widget.token,
@@ -149,21 +170,62 @@ class _MessagesScreenState extends State<MessagesScreen> {
       final otherMembers = members.where((Map<String, dynamic> member) {
         return _readInt(member, <String>['user_id', 'id']) != widget.user.id;
       });
-      final member = otherMembers.isNotEmpty
+      return otherMembers.isNotEmpty
           ? otherMembers.first
           : members.isNotEmpty
               ? members.first
               : null;
-
-      if (member == null) {
-        return 'Conversation';
-      }
-
-      final title = _conversationTitleFromRow(member);
-      return title.isEmpty ? 'Conversation' : title;
     } on ApiException {
-      return 'Conversation';
+      return null;
     }
+  }
+
+  void _openMemberProfile(int? userId, Map<String, dynamic> row) {
+    if (userId == null) {
+      return;
+    }
+    openMemberProfile(
+      context,
+      token: widget.token,
+      userId: userId,
+      currentUserId: widget.user.id,
+      fallback: row,
+      apiService: _apiService,
+    );
+  }
+
+  /// The other member's photo in the conversation list; tapping it opens
+  /// their profile (tapping elsewhere on the row still opens the chat).
+  Widget _conversationAvatar(Map<String, dynamic> conversation) {
+    const placeholder = CircleAvatar(child: Icon(Icons.chat_bubble));
+    final id = _conversationId(conversation);
+    if (id == null) {
+      return placeholder;
+    }
+    return FutureBuilder<Map<String, dynamic>?>(
+      future: _otherMemberFuture(id),
+      builder: (BuildContext context,
+          AsyncSnapshot<Map<String, dynamic>?> snapshot) {
+        final member = snapshot.data;
+        final memberId =
+            member == null ? null : _readInt(member, <String>['user_id', 'id']);
+        if (member == null || memberId == null) {
+          return placeholder;
+        }
+        final name = _conversationTitleFromRow(member);
+        return ProfileAvatar(
+          key: Key('conversation-avatar-$id'),
+          imageUrl: _apiService.resolveMediaUrl(
+            _read(member, <String>['avatar_url']),
+          ),
+          isOnline: _isOnline(member),
+          isVerified: _read(member, <String>['verification_status']).isNotEmpty,
+          radius: 20,
+          tooltip: 'View ${name.isEmpty ? 'member' : name}\'s profile',
+          onTap: () => _openMemberProfile(memberId, member),
+        );
+      },
+    );
   }
 
   Future<void> _send() async {
@@ -395,7 +457,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
               }
 
               if (snapshot.hasError) {
-                return _CenteredMessage(message: snapshot.error.toString());
+                return _CenteredMessage(message: friendlyErrorMessage(snapshot.error));
               }
 
               final conversations =
@@ -414,9 +476,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
 
                   return Card(
                     child: ListTile(
-                      leading: const CircleAvatar(
-                        child: Icon(Icons.chat_bubble),
-                      ),
+                      leading: _conversationAvatar(conversation),
                       title: FutureBuilder<String>(
                         future: _conversationTitleFuture(conversation),
                         builder: (BuildContext context,
@@ -472,7 +532,7 @@ class _MessagesScreenState extends State<MessagesScreen> {
               }
 
               if (snapshot.hasError) {
-                return _CenteredMessage(message: snapshot.error.toString());
+                return _CenteredMessage(message: friendlyErrorMessage(snapshot.error));
               }
 
               final messages = snapshot.data ?? const <Map<String, dynamic>>[];
@@ -510,12 +570,15 @@ class _MessagesScreenState extends State<MessagesScreen> {
                           mine ? TextDirection.rtl : TextDirection.ltr,
                       children: <Widget>[
                         ProfileAvatar(
+                          key: Key('message-avatar-${message['id'] ?? index}'),
                           imageUrl: avatarUrl,
                           isOnline: _isOnline(message),
                           isVerified:
                               _read(message, <String>['verification_status'])
                                   .isNotEmpty,
                           radius: 16,
+                          tooltip: mine ? 'View your profile' : 'View profile',
+                          onTap: () => _openMemberProfile(senderId, message),
                         ),
                         const SizedBox(width: 8),
                         ConstrainedBox(
@@ -783,7 +846,7 @@ class _GiftSheetState extends State<_GiftSheet> {
             if (snapshot.hasError) {
               return SizedBox(
                 height: 220,
-                child: Center(child: Text(snapshot.error.toString())),
+                child: Center(child: Text(friendlyErrorMessage(snapshot.error))),
               );
             }
 

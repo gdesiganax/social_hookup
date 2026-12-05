@@ -454,7 +454,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             return Center(
               child: Padding(
                 padding: const EdgeInsets.all(24),
-                child: Text(snapshot.error.toString()),
+                child: Text(friendlyErrorMessage(snapshot.error)),
               ),
             );
           }

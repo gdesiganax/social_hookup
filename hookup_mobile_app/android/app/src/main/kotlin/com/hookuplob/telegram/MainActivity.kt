@@ -22,6 +22,16 @@ class MainActivity : FlutterActivity() {
         // and external links such as the Paystack checkout page.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "hookup/share")
             .setMethodCallHandler { call, result ->
+                if (call.method == "appVersion") {
+                    // versionName comes from `version:` in pubspec.yaml.
+                    val versionName = try {
+                        packageManager.getPackageInfo(packageName, 0).versionName
+                    } catch (error: Exception) {
+                        null
+                    }
+                    result.success(versionName)
+                    return@setMethodCallHandler
+                }
                 if (call.method == "openUrl") {
                     val url = call.argument<String>("url").orEmpty()
                     if (!url.startsWith("https://")) {

@@ -4,6 +4,114 @@ import '../models/profile.dart';
 import '../services/api_service.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/app_network_image.dart';
+import '../widgets/inline_video.dart';
+import '../widgets/shell_menu.dart';
+
+/// Opens member [userId]'s profile from a photo tapped elsewhere (a post,
+/// comment or chat message). The screen opens straight away and loads the
+/// full profile; [fallback] is the row that was tapped.
+void openMemberProfile(
+  BuildContext context, {
+  required String token,
+  required int userId,
+  int? currentUserId,
+  Map<String, dynamic> fallback = const <String, dynamic>{},
+  ApiService? apiService,
+}) {
+  if (userId <= 0) {
+    return;
+  }
+  final openConversation = ShellScope.maybeOf(context)?.openConversation;
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => MemberProfileLoader(
+        token: token,
+        userId: userId,
+        currentUserId: currentUserId,
+        fallback: fallback,
+        apiService: apiService,
+        onOpenConversation: openConversation,
+      ),
+    ),
+  );
+}
+
+/// Loads a member's profile by id, then shows [MemberProfileScreen].
+class MemberProfileLoader extends StatefulWidget {
+  const MemberProfileLoader({
+    super.key,
+    required this.token,
+    required this.userId,
+    this.currentUserId,
+    this.fallback = const <String, dynamic>{},
+    this.apiService,
+    this.onOpenConversation,
+  });
+
+  final String token;
+  final int userId;
+  final int? currentUserId;
+  final Map<String, dynamic> fallback;
+  final ApiService? apiService;
+  final ValueChanged<int>? onOpenConversation;
+
+  @override
+  State<MemberProfileLoader> createState() => _MemberProfileLoaderState();
+}
+
+class _MemberProfileLoaderState extends State<MemberProfileLoader> {
+  late final ApiService _apiService = widget.apiService ?? ApiService();
+  late Future<Profile> _profileFuture = _load();
+
+  Future<Profile> _load() => _apiService.memberProfile(
+        token: widget.token,
+        userId: widget.userId,
+        fallback: widget.fallback,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Profile>(
+      future: _profileFuture,
+      builder: (BuildContext context, AsyncSnapshot<Profile> snapshot) {
+        final profile = snapshot.data;
+        if (profile != null) {
+          return MemberProfileScreen(
+            profile: profile,
+            token: widget.token,
+            currentUserId: widget.currentUserId,
+            onOpenConversation: widget.onOpenConversation,
+            apiService: _apiService,
+          );
+        }
+        final name =
+            _read(widget.fallback, <String>['display_name', 'username']);
+        return Scaffold(
+          appBar: AppBar(title: Text(name.isEmpty ? 'Profile' : name)),
+          body: snapshot.hasError
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        _ProfileNotice(
+                            message: friendlyErrorMessage(snapshot.error)),
+                        ElevatedButton(
+                          onPressed: () =>
+                              setState(() => _profileFuture = _load()),
+                          child: const Text('Try again'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : const Center(child: CircularProgressIndicator()),
+        );
+      },
+    );
+  }
+}
 
 class MemberProfileScreen extends StatefulWidget {
   const MemberProfileScreen({
@@ -189,6 +297,8 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
               return _WalletSummary(
                 loading: snapshot.connectionState == ConnectionState.waiting,
                 wallet: wallet,
+                isOwner: widget.profile.userId > 0 &&
+                    widget.profile.userId == widget.currentUserId,
               );
             },
           ),
@@ -210,7 +320,8 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
               }
 
               if (snapshot.hasError) {
-                return _ProfileNotice(message: snapshot.error.toString());
+                return _ProfileNotice(
+                    message: friendlyErrorMessage(snapshot.error));
               }
 
               final media = snapshot.data ?? const <Map<String, dynamic>>[];
@@ -241,10 +352,14 @@ class _WalletSummary extends StatelessWidget {
   const _WalletSummary({
     required this.loading,
     required this.wallet,
+    required this.isOwner,
   });
 
   final bool loading;
   final Map<String, dynamic> wallet;
+
+  /// Only the profile owner is told how to withdraw.
+  final bool isOwner;
 
   @override
   Widget build(BuildContext context) {
@@ -306,12 +421,14 @@ class _WalletSummary extends StatelessWidget {
                   ),
                 ],
               ),
-            const SizedBox(height: 10),
-            const Text(
-              'Withdrawals are available from Wallet in the menu or on the website.',
-              style: TextStyle(color: Color(0xFF6B5961)),
-            ),
-
+            if (isOwner) ...<Widget>[
+              const SizedBox(height: 10),
+              const Text(
+                'Withdrawals are available from Wallet in the menu or on the website.',
+                key: Key('wallet-withdrawal-note'),
+                style: TextStyle(color: Color(0xFF6B5961)),
+              ),
+            ],
           ],
         ),
       ),
@@ -368,27 +485,19 @@ class _ProfileMediaTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          // Videos used to show only a play icon with no player behind it.
           if (mediaType == 'video')
-            Container(
-              height: 190,
-              color: const Color(0xFFF1E7EC),
-              alignment: Alignment.center,
-              child: const Icon(
-                Icons.play_circle_fill,
-                size: 56,
-                color: Color(0xFFE91E63),
-              ),
-            )
+            InlineVideo(url: mediaUrl)
           else
             AspectRatio(
               aspectRatio: 4 / 3,
               child: AppNetworkImage(url: mediaUrl),
             ),
-          if (caption.isNotEmpty || mediaType == 'video')
+          if (caption.isNotEmpty)
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(
-                caption.isEmpty ? mediaUrl : caption,
+                caption,
                 maxLines: mediaType == 'video' ? 2 : 3,
                 overflow: TextOverflow.ellipsis,
               ),

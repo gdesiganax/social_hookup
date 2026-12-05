@@ -197,7 +197,7 @@ class _PayTransportSheetState extends State<PayTransportSheet> {
               height: 160,
               child: Center(
                 child: Text(snapshot.hasError
-                    ? snapshot.error.toString()
+                    ? friendlyErrorMessage(snapshot.error)
                     : 'There is no one else in this conversation.'),
               ),
             );

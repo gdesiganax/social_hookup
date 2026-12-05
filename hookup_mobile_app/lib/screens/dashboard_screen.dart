@@ -255,7 +255,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     } on ApiException catch (error) {
       if (mounted) {
         setState(() {
-          _errorMessage = error.toString();
+          _errorMessage = error.message;
           _isLoading = false;
         });
       }
@@ -316,7 +316,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
       }
       setState(() => _selectedImage = image);
     } catch (error) {
-      _showMessage(error.toString());
+      // The picker throws plain, user-facing sentences; anything else (a
+      // plugin or permission error) is replaced with a friendly message.
+      debugPrint('Image picker failed: $error');
+      _showMessage(error is String
+          ? error
+          : 'Could not open your photos. Please try again.');
     }
   }
 
@@ -980,12 +985,18 @@ class _PostTileState extends State<_PostTile> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 ProfileAvatar(
+                  key: const Key('post-author-avatar'),
                   imageUrl: avatarUrl,
                   isOnline: _isOnline(widget.post),
                   isVerified:
                       _read(widget.post, <String>['verification_status'])
                           .isNotEmpty,
                   radius: 20,
+                  tooltip: 'View ${author.isEmpty ? 'member' : author}\'s profile',
+                  onTap: () => _openAuthorProfile(context, widget.post,
+                      token: widget.token,
+                      currentUserId: widget.currentUserId,
+                      apiService: widget.apiService),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -1133,6 +1144,8 @@ class _PostTileState extends State<_PostTile> {
           _CommentTile(
             comment: comment,
             apiService: widget.apiService,
+            token: widget.token,
+            currentUserId: widget.currentUserId,
           ),
       ],
     );
@@ -1172,14 +1185,36 @@ class _PostMedia extends StatelessWidget {
   }
 }
 
+/// Opens the profile of the member who wrote [row] (a post or comment).
+void _openAuthorProfile(
+  BuildContext context,
+  Map<String, dynamic> row, {
+  required String token,
+  required int currentUserId,
+  required ApiService apiService,
+}) {
+  openMemberProfile(
+    context,
+    token: token,
+    userId: _readInt(row, <String>['user_id', 'author_id']) ?? 0,
+    currentUserId: currentUserId,
+    fallback: row,
+    apiService: apiService,
+  );
+}
+
 class _CommentTile extends StatelessWidget {
   const _CommentTile({
     required this.comment,
     required this.apiService,
+    required this.token,
+    required this.currentUserId,
   });
 
   final Map<String, dynamic> comment;
   final ApiService apiService;
+  final String token;
+  final int currentUserId;
 
   @override
   Widget build(BuildContext context) {
@@ -1196,11 +1231,17 @@ class _CommentTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           ProfileAvatar(
+            key: const Key('comment-author-avatar'),
             imageUrl: avatarUrl,
             isOnline: _isOnline(comment),
             isVerified:
                 _read(comment, <String>['verification_status']).isNotEmpty,
             radius: 16,
+            tooltip: 'View ${author.isEmpty ? 'member' : author}\'s profile',
+            onTap: () => _openAuthorProfile(context, comment,
+                token: token,
+                currentUserId: currentUserId,
+                apiService: apiService),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -1386,7 +1427,9 @@ class _PostDetailScreenState extends State<PostDetailScreen> {
             return _EmptyBlock(
               message: error is ApiException && error.statusCode == 404
                   ? 'This post is no longer available.'
-                  : (error?.toString() ?? 'This post is no longer available.'),
+                  : error == null
+                      ? 'This post is no longer available.'
+                      : friendlyErrorMessage(error),
             );
           }
           return ListView(

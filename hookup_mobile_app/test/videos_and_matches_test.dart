@@ -11,6 +11,7 @@ import 'package:testing/screens/authenticated_shell_screen.dart';
 import 'package:testing/screens/matches_screen.dart';
 import 'package:testing/screens/member_profile_screen.dart';
 import 'package:testing/screens/recent_videos_screen.dart';
+import 'package:testing/widgets/feed_video.dart';
 import 'package:testing/services/api_service.dart';
 import 'package:testing/services/post_media_picker.dart';
 import 'package:testing/widgets/share_media_sheet.dart';
@@ -191,8 +192,10 @@ void main() {
         record();
       }
       expect(offsets('matches'), <int>[0, 3, 6]);
+      // Paged requests only: the un-paged one just collects matched ids.
       final cityParams = requests
-          .where((http.Request r) => r.url.pathSegments.last == 'matches')
+          .where((http.Request r) =>
+              r.url.pathSegments.last == 'matches' && r.url.queryParameters.containsKey('offset'))
           .map((http.Request r) => r.url.queryParameters['city'])
           .toSet();
       expect(cityParams, <String?>{'Lagos'});
@@ -244,7 +247,7 @@ void main() {
       expect(find.textContaining('@owner7'), findsOneWidget);
       expect(find.text('Clip 9'), findsOneWidget);
       expect(find.text('24h left'), findsOneWidget);
-      expect(find.byKey(const Key('inline-video')), findsOneWidget);
+      expect(find.byKey(const Key('feed-video')), findsOneWidget);
       await tester.tap(find.byKey(const Key('video-profile-9')));
       await settle(tester);
       expect(find.byType(MemberProfileScreen), findsOneWidget);
@@ -267,14 +270,14 @@ void main() {
       expect(find.byKey(const Key('video-profile-9')), findsOneWidget);
     });
 
-    testWidgets('loads older videos with before_id as you scroll, no duplicates', (WidgetTester tester) async {
+    testWidgets('loads older videos with before_id as you swipe, no duplicates', (WidgetTester tester) async {
       setView(tester, const Size(412, 700));
       await pumpFeed(tester, <Map<String, Object?>>[for (var id = 20; id > 12; id--) videoRow(id)], pageSize: 3);
-      final seen = <String>{};
+      final seen = <String>[];
       void record() => seen.addAll(find.textContaining('Clip ').evaluate().map((Element e) => (e.widget as Text).data!));
       record();
-      for (var i = 0; i < 8; i++) {
-        await tester.drag(find.byType(ListView), const Offset(0, -900));
+      for (var i = 0; i < 10; i++) {
+        await tester.drag(find.byKey(const Key('recent-videos-pages')), const Offset(0, -400));
         await settle(tester);
         record();
       }
@@ -283,18 +286,54 @@ void main() {
           .map((http.Request r) => r.url.queryParameters['before_id'])
           .toList();
       expect(befores, <String?>[null, '18', '15']);
-      expect(seen, <String>{for (var id = 20; id > 12; id--) 'Clip $id'});
+      // One swipe = exactly the next video, in order, none skipped or repeated.
+      expect(seen.toSet().toList(), <String>[for (var id = 20; id > 12; id--) 'Clip $id']);
       expect(find.text('You are all caught up.'), findsOneWidget);
     });
 
     testWidgets('a video leaves the feed when its 24 hours are up', (WidgetTester tester) async {
       setView(tester, const Size(412, 1400));
-      await pumpFeed(tester, <Map<String, Object?>>[videoRow(9), videoRow(8, secondsLeft: 3)]);
+      // The video on screen expires: the next one takes its place.
+      await pumpFeed(tester, <Map<String, Object?>>[videoRow(8, secondsLeft: 3), videoRow(9)]);
       expect(find.text('Clip 8'), findsOneWidget);
       await tester.pump(const Duration(seconds: 4));
       await settle(tester);
       expect(find.text('Clip 8'), findsNothing);
       expect(find.text('Clip 9'), findsOneWidget);
+    });
+
+    testWidgets('full screen, one video per page; only the video on screen plays', (WidgetTester tester) async {
+      setView(tester, const Size(412, 800));
+      await pumpFeed(tester, <Map<String, Object?>>[videoRow(9), videoRow(8), videoRow(7)]);
+      final page = tester.getSize(find.byKey(const Key('recent-videos-pages')));
+      expect(page, const Size(412, 800), reason: 'feed fills the screen, behind the app bar');
+      expect(tester.getSize(find.byKey(const Key('feed-video'))), const Size(412, 800));
+      expect(tester.widgetList<FeedVideo>(find.byType(FeedVideo)).single.active, isTrue);
+      expect(tester.widget<PageView>(find.byType(PageView)).scrollDirection, Axis.vertical);
+
+      // A quick swipe up, like a thumb flick.
+      await tester.fling(find.byKey(const Key('recent-videos-pages')), const Offset(0, -300), 1500);
+      await settle(tester);
+      expect(find.text('Clip 8'), findsOneWidget);
+      expect(find.text('Clip 9'), findsNothing);
+      expect(tester.widgetList<FeedVideo>(find.byType(FeedVideo)).single.url, 'https://api.test/assets/uploads/profiles/v8.mp4');
+
+      // Swipe back down to the previous video.
+      await tester.fling(find.byKey(const Key('recent-videos-pages')), const Offset(0, 300), 1500);
+      await settle(tester);
+      expect(find.text('Clip 9'), findsOneWidget);
+    });
+
+    testWidgets('the video pauses while a profile is open and resumes after', (WidgetTester tester) async {
+      setView(tester, const Size(412, 1200));
+      await pumpFeed(tester, <Map<String, Object?>>[videoRow(9)]);
+      await tester.tap(find.byKey(const Key('video-profile-9')));
+      await settle(tester);
+      final offstage = tester.widget<FeedVideo>(find.byType(FeedVideo, skipOffstage: false));
+      expect(offstage.active, isFalse);
+      await tester.pageBack();
+      await settle(tester);
+      expect(tester.widget<FeedVideo>(find.byType(FeedVideo)).active, isTrue);
     });
 
     testWidgets('empty feed explains how to share', (WidgetTester tester) async {
@@ -305,9 +344,10 @@ void main() {
     testWidgets('a video that cannot play shows a retry message', (WidgetTester tester) async {
       setView(tester, const Size(412, 1200));
       await pumpFeed(tester, <Map<String, Object?>>[videoRow(9)]);
-      await tester.tap(find.byKey(const Key('inline-video')));
+      // It starts by itself; no video platform in widget tests, so it fails cleanly.
+      expect(find.text('Could not play this video. Tap to try again.'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('feed-video')));
       await settle(tester);
-      // No video platform in widget tests, so playback fails cleanly.
       expect(find.text('Could not play this video. Tap to try again.'), findsOneWidget);
     });
   });

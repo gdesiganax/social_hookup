@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+    show TargetPlatform, debugPrint, defaultTargetPlatform, kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
@@ -35,16 +35,38 @@ class AuthResult {
 class ApiException implements Exception {
   const ApiException(this.message, {this.statusCode});
 
+  /// Shown when the device cannot reach the server at all.
+  static const String noInternetMessage =
+      'No internet connection. Please check your network and try again.';
+
+  /// Shown when the connection is too slow to answer in time.
+  static const String slowConnectionMessage =
+      'The connection is taking too long. Please check your network and try again.';
+
+  /// Shown when the reply cannot be used (e.g. a Wi-Fi sign-in page instead
+  /// of the API, or a malformed response). Never includes technical details.
+  static const String unexpectedResponseMessage =
+      "We couldn't load this right now. Please try again.";
+
+  /// Fallback for anything else.
+  static const String genericMessage = 'Something went wrong. Please try again.';
+
   final String message;
   final int? statusCode;
 
+  /// The message only: status codes and URLs are never shown to members.
   @override
-  String toString() {
-    if (statusCode == null) {
-      return message;
-    }
-    return '$message (HTTP $statusCode)';
+  String toString() => message;
+}
+
+/// A message that is safe to show for any error: [ApiException] messages as
+/// they are, a generic sentence for everything else (never raw exception
+/// text, URLs or stack details).
+String friendlyErrorMessage(Object? error) {
+  if (error is ApiException && error.message.trim().isNotEmpty) {
+    return error.message;
   }
+  return ApiException.genericMessage;
 }
 
 /// Small REST client for the PHP API.
@@ -187,7 +209,7 @@ class ApiService {
 
     final userJson = json['user'];
     if (userJson is! Map) {
-      throw const ApiException('The server returned an invalid user payload.');
+      throw const ApiException(ApiException.unexpectedResponseMessage);
     }
 
     return User.fromJson(Map<String, dynamic>.from(userJson));
@@ -951,6 +973,49 @@ class ApiService {
     );
   }
 
+  /// User ids of everyone the member is already matched with (every match,
+  /// not one page), used to keep them out of "People to match with".
+  Future<Set<int>> matchedUserIds(String token) async {
+    final rows = await fetchRawArray(
+      'matches.php',
+      query: const <String, String?>{'action': 'mine'},
+      token: token,
+    );
+    return <int>{
+      for (final row in rows)
+        if (int.tryParse('${row['user_id'] ?? ''}') case final int id) id,
+    };
+  }
+
+  /// The full public profile of member [userId] (`profiles.php?user_id=`).
+  ///
+  /// [fallback] is the row the member was tapped from (a post, comment or
+  /// message). Its presence and verification fields are kept, and it is
+  /// used on its own if the profile row has no extra details.
+  Future<Profile> memberProfile({
+    required String token,
+    required int userId,
+    Map<String, dynamic> fallback = const <String, dynamic>{},
+  }) async {
+    final rows = await fetchRawArray(
+      'profiles.php',
+      query: <String, String?>{'user_id': userId.toString(), 'limit': '1'},
+      token: token,
+    );
+    final merged = <String, dynamic>{...fallback};
+    if (rows.isNotEmpty) {
+      rows.first.forEach((String key, dynamic value) {
+        if (value != null && '$value'.isNotEmpty) {
+          merged[key] = value;
+        }
+      });
+    } else if (fallback.isEmpty) {
+      throw const ApiException('This profile is no longer available.', statusCode: 404);
+    }
+    merged['user_id'] = userId;
+    return Profile.fromJson(merged);
+  }
+
   /// True when another member already uses [username] (the website rejects
   /// duplicates; the generic profile update would fail on the unique key).
   Future<bool> usernameTaken({
@@ -1026,7 +1091,7 @@ class ApiService {
     if (data is Map) {
       return Profile.fromJson(Map<String, dynamic>.from(data));
     }
-    throw const ApiException('The server returned an invalid profile payload.');
+    throw const ApiException(ApiException.unexpectedResponseMessage);
   }
 
   Future<Profile?> myProfile(String token) async {
@@ -1047,7 +1112,7 @@ class ApiService {
       return Profile.fromJson(Map<String, dynamic>.from(profileJson));
     }
 
-    throw const ApiException('The server returned an invalid profile payload.');
+    throw const ApiException(ApiException.unexpectedResponseMessage);
   }
 
   /// Registers this device's FCM token for the signed-in user.
@@ -1109,7 +1174,7 @@ class ApiService {
       final value = data['engagement_notifications_enabled'];
       return value == true || value == 1 || value == '1';
     }
-    throw const ApiException('The server returned invalid preferences.');
+    throw const ApiException(ApiException.unexpectedResponseMessage);
   }
 
   /// Root of the website that serves the API, e.g. `https://host/` for
@@ -1201,7 +1266,7 @@ class ApiService {
     final dynamic rows = _extractRows(decoded);
 
     if (rows is! List) {
-      throw const ApiException('The server response did not contain a list.');
+      throw const ApiException(ApiException.unexpectedResponseMessage);
     }
 
     return rows.map<Map<String, dynamic>>((dynamic item) {
@@ -1211,7 +1276,7 @@ class ApiService {
       if (item is Map) {
         return Map<String, dynamic>.from(item);
       }
-      throw const ApiException('The server list contains an invalid row.');
+      throw const ApiException(ApiException.unexpectedResponseMessage);
     }).toList(growable: false);
   }
 
@@ -1281,7 +1346,13 @@ class ApiService {
       );
 
     final streamedResponse = await _sendStreamed(() => request.send());
-    final response = await http.Response.fromStream(streamedResponse);
+    final http.Response response;
+    try {
+      response = await http.Response.fromStream(streamedResponse).timeout(timeout);
+    } catch (error) {
+      // The connection dropped while the reply was being read.
+      throw _connectionFailure(error);
+    }
     return _asObject(_decodeJson(response));
   }
 
@@ -1313,14 +1384,10 @@ class ApiService {
         );
       }
       return response;
-    } on TimeoutException {
-      throw const ApiException(
-        'The request timed out. Please check your local server and try again.',
-      );
-    } on http.ClientException catch (error) {
-      throw ApiException(
-        _connectionErrorMessage(error),
-      );
+    } on ApiException {
+      rethrow;
+    } catch (error) {
+      throw _connectionFailure(error);
     }
   }
 
@@ -1337,15 +1404,22 @@ class ApiService {
         );
       }
       return response;
-    } on TimeoutException {
-      throw const ApiException(
-        'The request timed out. Please check your local server and try again.',
-      );
-    } on http.ClientException catch (error) {
-      throw ApiException(
-        _connectionErrorMessage(error),
-      );
+    } on ApiException {
+      rethrow;
+    } catch (error) {
+      throw _connectionFailure(error);
     }
+  }
+
+  /// Turns a failure to get any reply (no network, DNS failure, refused
+  /// connection, TLS error, timeout) into a friendly message. The technical
+  /// details go to the debug log only, never to the screen.
+  ApiException _connectionFailure(Object error) {
+    debugPrint('API request failed: $error');
+    if (error is TimeoutException) {
+      return const ApiException(ApiException.slowConnectionMessage);
+    }
+    return const ApiException(ApiException.noInternetMessage);
   }
 
   Uri _buildUri(String endpointFile, Map<String, String?> query) {
@@ -1393,7 +1467,7 @@ class ApiService {
     try {
       return jsonDecode(response.body);
     } on FormatException {
-      throw const ApiException('The server returned invalid JSON.');
+      throw const ApiException(ApiException.unexpectedResponseMessage);
     }
   }
 
@@ -1405,7 +1479,7 @@ class ApiService {
       return Map<String, dynamic>.from(decoded);
     }
 
-    throw const ApiException('The server returned an unexpected response.');
+    throw const ApiException(ApiException.unexpectedResponseMessage);
   }
 
   String _errorMessageFromResponse(http.Response response) {
@@ -1429,7 +1503,7 @@ class ApiService {
     final userJson = json['user'];
 
     if (token is! String || token.isEmpty || userJson is! Map) {
-      throw const ApiException('The server returned an invalid auth payload.');
+      throw const ApiException(ApiException.unexpectedResponseMessage);
     }
 
     return AuthResult(
@@ -1465,7 +1539,8 @@ class ApiService {
 
   void _ensureAllowedEndpoint(String endpointFile) {
     if (!allowedTableEndpoints.contains(endpointFile)) {
-      throw ApiException('Unsupported API endpoint: $endpointFile');
+      debugPrint('Unsupported API endpoint: $endpointFile');
+      throw const ApiException(ApiException.genericMessage);
     }
   }
 
@@ -1484,17 +1559,6 @@ class ApiService {
     return endpointFile;
   }
 
-  String _connectionErrorMessage(http.ClientException error) {
-    if (kIsWeb) {
-      return 'Could not connect to the API at $baseUri. Restart Chrome debugging and confirm Apache is running.';
-    }
-
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      return 'Could not connect to the API at $baseUri. Please check your internet connection and try again.';
-    }
-
-    return 'Could not connect to the API at $baseUri. ${error.message}';
-  }
 }
 
 MediaType _mediaTypeFromMimeType(String mimeType) {

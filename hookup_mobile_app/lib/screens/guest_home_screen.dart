@@ -1,7 +1,11 @@
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:material_ui/material_ui.dart';
 
+import '../config/app_config.dart';
 import '../models/profile.dart';
 import '../services/api_service.dart';
+import '../services/app_update_service.dart';
+import '../services/payment_launcher.dart';
 import 'login_screen.dart';
 import '../widgets/shell_menu.dart';
 import '../widgets/app_network_image.dart';
@@ -23,6 +27,7 @@ class GuestHomeScreen extends StatefulWidget {
     this.onOpenProfile,
     this.onAuthenticated,
     this.actionBarEndInset = 0,
+    this.updateService,
   });
 
   final bool isAuthenticated;
@@ -36,6 +41,9 @@ class GuestHomeScreen extends StatefulWidget {
   /// Extra space at the right end of the Pass / Meet bar, kept free for a
   /// floating button placed there by the parent screen.
   final double actionBarEndInset;
+
+  /// Checks for a newer app release; a default one is used when null.
+  final AppUpdateService? updateService;
 
   @override
   State<GuestHomeScreen> createState() => _GuestHomeScreenState();
@@ -54,6 +62,8 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
   int _currentIndex = 0;
   Offset _dragOffset = Offset.zero;
   bool _isAnimatingAway = false;
+  AppUpdateInfo? _updateInfo;
+  bool _updateDismissed = false;
 
   @override
   void initState() {
@@ -65,6 +75,38 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
         setState(() => _dragOffset = _swipeAnimation.value);
       });
     _profilesFuture = _loadProfiles();
+    _checkForUpdate();
+  }
+
+  Future<void> _checkForUpdate() async {
+    final service = widget.updateService ?? AppUpdateService(apiService: _apiService);
+    final info = await service.check();
+    if (mounted) {
+      setState(() => _updateInfo = info);
+    }
+  }
+
+  bool get _updateAvailable => _updateInfo?.updateAvailable ?? false;
+
+  /// Opens the configured app download link (APP_DOWNLOAD_URL). Where no
+  /// browser can be opened the link is copied instead.
+  Future<void> _downloadUpdate() async {
+    final url = _updateInfo?.downloadUrl ?? AppConfig.resolveDownloadUrl();
+    final opened = await openExternalUrl(url);
+    if (opened || !mounted) {
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: url));
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(const SnackBar(
+        content: Text(
+          'Could not open the download page. The link was copied - paste it into your browser.',
+        ),
+      ));
   }
 
   @override
@@ -231,6 +273,18 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
         title: const Text('Discover'),
         actions: <Widget>[
           ...shellNotificationActions(context),
+          IconButton(
+            key: const Key('download-update'),
+            tooltip: _updateAvailable
+                ? 'Download update (version ${_updateInfo!.latestVersion})'
+                : 'Download update',
+            onPressed: _downloadUpdate,
+            icon: Badge(
+              isLabelVisible: _updateAvailable,
+              smallSize: 9,
+              child: const Icon(Icons.system_update_alt),
+            ),
+          ),
           if (widget.isAuthenticated)
             PopupMenuButton<String>(
               tooltip: 'Menu',
@@ -278,6 +332,13 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
       body: SafeArea(
         child: Column(
           children: <Widget>[
+            if (_updateAvailable && !_updateDismissed)
+              _UpdateBanner(
+                latestVersion: _updateInfo!.latestVersion!,
+                installedVersion: _updateInfo!.installedVersion!,
+                onDownload: _downloadUpdate,
+                onDismiss: () => setState(() => _updateDismissed = true),
+              ),
             _FiltersBar(
               genderFilter: _genderFilter,
               cityController: _cityController,
@@ -300,7 +361,7 @@ class _GuestHomeScreenState extends State<GuestHomeScreen>
                     return _EmptyState(
                       icon: Icons.wifi_off,
                       title: 'Could not load profiles',
-                      message: snapshot.error.toString(),
+                      message: friendlyErrorMessage(snapshot.error),
                       buttonText: 'Try again',
                       onPressed: _refreshProfiles,
                     );
@@ -1078,6 +1139,65 @@ class _EmptyState extends StatelessWidget {
             ElevatedButton(
               onPressed: onPressed,
               child: Text(buttonText),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Shown at the top of Home when a newer app version is available.
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({
+    required this.latestVersion,
+    required this.installedVersion,
+    required this.onDownload,
+    required this.onDismiss,
+  });
+
+  final String latestVersion;
+  final String installedVersion;
+  final VoidCallback onDownload;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      key: const Key('update-banner'),
+      color: const Color(0xFFFFE4EE),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 4, 10),
+        child: Row(
+          children: <Widget>[
+            const Icon(Icons.system_update_alt, color: Color(0xFFE91E63)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    'Version $latestVersion is available',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  Text(
+                    'You have version $installedVersion.',
+                    style: const TextStyle(fontSize: 12, color: Color(0xFF6B5961)),
+                  ),
+                ],
+              ),
+            ),
+            FilledButton(
+              key: const Key('update-banner-download'),
+              onPressed: onDownload,
+              style: FilledButton.styleFrom(backgroundColor: const Color(0xFFE91E63)),
+              child: const Text('Download update'),
+            ),
+            IconButton(
+              tooltip: 'Dismiss',
+              onPressed: onDismiss,
+              icon: const Icon(Icons.close, size: 20),
             ),
           ],
         ),

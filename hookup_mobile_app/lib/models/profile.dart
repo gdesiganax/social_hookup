@@ -17,6 +17,8 @@ class Profile {
     this.profileVisibility,
     this.verificationStatus,
     this.lastSeenAt,
+    this.region,
+    this.locality,
   });
 
   final int userId;
@@ -34,6 +36,10 @@ class Profile {
   final bool isFeatured;
   final String? verificationStatus;
   final DateTime? lastSeenAt;
+
+  /// State / region and LGA / locality from the location picker, when set.
+  final String? region;
+  final String? locality;
 
   bool get isVerified => verificationStatus == 'verified';
   bool get hasSubmittedVerification =>
@@ -63,6 +69,8 @@ class Profile {
       isFeatured: _readBool(json['is_featured']),
       verificationStatus: _readNullableString(json['verification_status']),
       lastSeenAt: _readDateTime(json['last_seen_at']),
+      region: _readNullableString(json['location_region']),
+      locality: _readNullableString(json['location_locality']),
     );
   }
 

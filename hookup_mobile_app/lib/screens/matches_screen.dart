@@ -11,7 +11,8 @@ import '../widgets/shell_menu.dart';
 import 'member_profile_screen.dart';
 
 /// People to match with and your matches, each loaded a page at a time as
-/// you scroll.
+/// you scroll. People you are already matched with only appear under "Your
+/// matches", and both lists can be searched by name or location.
 class MatchesScreen extends StatefulWidget {
   const MatchesScreen({
     super.key,
@@ -74,12 +75,24 @@ class _MatchesScreenState extends State<MatchesScreen> {
   final Set<int> _matching = <int>{};
   final _peopleScroll = ScrollController();
   final _matchesScroll = ScrollController();
-  late final _Pager<Profile> _people =
-      _Pager<Profile>(pageSize: widget.peoplePageSize, keyOf: (Profile p) => p.userId);
-  late final _Pager<Map<String, dynamic>> _matches = _Pager<Map<String, dynamic>>(
+  late final _Pager<Profile> _people = _Pager<Profile>(
+      pageSize: widget.peoplePageSize, keyOf: (Profile p) => p.userId);
+  late final _Pager<Map<String, dynamic>> _matches =
+      _Pager<Map<String, dynamic>>(
     pageSize: widget.matchesPageSize,
-    keyOf: (Map<String, dynamic> row) => int.tryParse(_read(row, <String>['user_id', 'id'])) ?? row.hashCode,
+    keyOf: (Map<String, dynamic> row) =>
+        int.tryParse(_read(row, <String>['user_id', 'id'])) ?? row.hashCode,
   );
+
+  final _searchController = TextEditingController();
+
+  /// Search text; filters both lists by name or location.
+  String _query = '';
+
+  /// Everyone you are already matched with, kept out of "People to match
+  /// with". Loaded once per browse (before the first people page).
+  final Set<int> _matchedIds = <int>{};
+  Future<void>? _matchedIdsLoad;
 
   /// Same seed for every page of one browse, so the shuffled order holds.
   int _seed = Random().nextInt(1 << 30);
@@ -90,7 +103,8 @@ class _MatchesScreenState extends State<MatchesScreen> {
   void initState() {
     super.initState();
     _peopleScroll.addListener(() => _onScroll(_peopleScroll, _loadMorePeople));
-    _matchesScroll.addListener(() => _onScroll(_matchesScroll, _loadMoreMatches));
+    _matchesScroll
+        .addListener(() => _onScroll(_matchesScroll, _loadMoreMatches));
     _refresh();
   }
 
@@ -98,10 +112,12 @@ class _MatchesScreenState extends State<MatchesScreen> {
   void dispose() {
     _peopleScroll.dispose();
     _matchesScroll.dispose();
+    _searchController.dispose();
     super.dispose();
   }
 
-  void _onScroll(ScrollController controller, Future<void> Function() loadMore) {
+  void _onScroll(
+      ScrollController controller, Future<void> Function() loadMore) {
     if (controller.hasClients && controller.position.extentAfter < 300) {
       loadMore();
     }
@@ -119,13 +135,32 @@ class _MatchesScreenState extends State<MatchesScreen> {
     return _myCity;
   }
 
+  /// Loads the ids of everyone you are matched with. If that fails the
+  /// people list still loads (and the next refresh tries again).
+  Future<void> _loadMatchedIds() {
+    return _matchedIdsLoad ??= () async {
+      try {
+        final ids = await _apiService.matchedUserIds(widget.token);
+        if (mounted) {
+          setState(() => _matchedIds
+            ..clear()
+            ..addAll(ids));
+        }
+      } on ApiException {
+        _matchedIdsLoad = null;
+      }
+    }();
+  }
+
   Future<void> _refresh() async {
     setState(() {
       _seed = Random().nextInt(1 << 30);
       _people.reset();
       _matches.reset();
+      _matchedIdsLoad = null;
     });
-    await Future.wait<void>(<Future<void>>[_loadMorePeople(), _loadMoreMatches()]);
+    await Future.wait<void>(
+        <Future<void>>[_loadMorePeople(), _loadMoreMatches()]);
   }
 
   Future<void> _loadMorePeople() async {
@@ -138,6 +173,7 @@ class _MatchesScreenState extends State<MatchesScreen> {
       pager.error = null;
     });
     try {
+      await _loadMatchedIds();
       final page = await _apiService.discoveryProfilesPage(
         limit: pager.pageSize,
         offset: pager.offset,
@@ -148,7 +184,11 @@ class _MatchesScreenState extends State<MatchesScreen> {
         return;
       }
       setState(() => pager.addPage(
-            page.where((Profile p) => p.userId != widget.user.id).toList(),
+            page
+                .where((Profile p) =>
+                    p.userId != widget.user.id &&
+                    !_matchedIds.contains(p.userId))
+                .toList(),
             page.length,
           ));
       _fillViewport(_peopleScroll, _loadMorePeople, pager);
@@ -197,9 +237,13 @@ class _MatchesScreenState extends State<MatchesScreen> {
 
   /// When a page doesn't fill the screen there is nothing to scroll, so load
   /// the next one straight away.
-  void _fillViewport(ScrollController controller, Future<void> Function() loadMore, _Pager<dynamic> pager) {
+  void _fillViewport(ScrollController controller,
+      Future<void> Function() loadMore, _Pager<dynamic> pager) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && pager.hasMore && controller.hasClients && controller.position.maxScrollExtent <= 0) {
+      if (mounted &&
+          pager.hasMore &&
+          controller.hasClients &&
+          controller.position.maxScrollExtent <= 0) {
         loadMore();
       }
     });
@@ -217,8 +261,11 @@ class _MatchesScreenState extends State<MatchesScreen> {
         userId: profile.userId,
       );
       _showMessage('Match request sent to ${profile.displayName}.');
-      // A new match may appear in "Your matches".
-      setState(_matches.reset);
+      // They move from "People to match with" to "Your matches".
+      setState(() {
+        _matchedIds.add(profile.userId);
+        _matches.reset();
+      });
       await _loadMoreMatches();
     } on ApiException catch (error) {
       _showMessage(error.message);
@@ -226,6 +273,50 @@ class _MatchesScreenState extends State<MatchesScreen> {
       if (mounted) {
         setState(() => _matching.remove(profile.userId));
       }
+    }
+  }
+
+  /// True when every word of the search appears in one of [fields] (so
+  /// "ada lagos" finds Ada in Lagos). An empty search matches everyone.
+  bool _matchesSearch(Iterable<String?> fields) {
+    final terms = _query.trim().toLowerCase().split(RegExp(r'\s+'))
+      ..removeWhere((String term) => term.isEmpty);
+    if (terms.isEmpty) {
+      return true;
+    }
+    final haystack = fields
+        .whereType<String>()
+        .map((String field) => field.toLowerCase())
+        .toList(growable: false);
+    return terms.every(
+      (String term) => haystack.any((String field) => field.contains(term)),
+    );
+  }
+
+  bool _showPerson(Profile profile) =>
+      !_matchedIds.contains(profile.userId) &&
+      _matchesSearch(<String?>[
+        profile.displayName,
+        profile.username,
+        profile.city,
+        profile.region,
+        profile.locality,
+      ]);
+
+  bool _showMatch(Map<String, dynamic> match) => _matchesSearch(<String?>[
+        for (final key in <String>[
+          'display_name',
+          'username',
+          'city',
+          'location_region',
+          'location_locality',
+        ])
+          _read(match, <String>[key]),
+      ]);
+
+  void _setQuery(String value) {
+    if (value != _query) {
+      setState(() => _query = value);
     }
   }
 
@@ -279,37 +370,100 @@ class _MatchesScreenState extends State<MatchesScreen> {
             ],
           ),
         ),
-        body: TabBarView(
+        body: Column(
           children: <Widget>[
-            _PagedList<Profile>(
-              key: const PageStorageKey<String>('people'),
-              pager: _people,
-              controller: _peopleScroll,
-              emptyMessage: 'No profiles available.',
-              onRefresh: _refresh,
-              onRetry: _loadMorePeople,
-              itemBuilder: (Profile profile) => _MatchCandidateTile(
-                profile: profile,
-                imageUrl: _apiService.resolveMediaUrl(profile.avatarUrl),
-                busy: _matching.contains(profile.userId),
-                onOpen: () => _openProfile(profile),
-                onMatch: () => _match(profile),
-              ),
+            _SearchField(
+              controller: _searchController,
+              query: _query,
+              onChanged: _setQuery,
             ),
-            _PagedList<Map<String, dynamic>>(
-              key: const PageStorageKey<String>('matches'),
-              pager: _matches,
-              controller: _matchesScroll,
-              emptyMessage: 'No matches yet.',
-              onRefresh: _refresh,
-              onRetry: _loadMoreMatches,
-              itemBuilder: (Map<String, dynamic> match) => _RawMatchTile(
-                match: match,
-                imageUrl: _apiService.resolveMediaUrl(_read(match, <String>['avatar_url'])),
-                onTap: () => _openProfile(Profile.fromJson(match), isMatch: true),
+            Expanded(
+              child: TabBarView(
+                children: <Widget>[
+                  _PagedList<Profile>(
+                    key: const PageStorageKey<String>('people'),
+                    pager: _people,
+                    controller: _peopleScroll,
+                    visible: _showPerson,
+                    emptyMessage: 'No profiles available.',
+                    noResultsMessage: _query.trim().isEmpty
+                        ? null
+                        : 'No one matches "${_query.trim()}".',
+                    onRefresh: _refresh,
+                    onRetry: _loadMorePeople,
+                    itemBuilder: (Profile profile) => _MatchCandidateTile(
+                      profile: profile,
+                      imageUrl: _apiService.resolveMediaUrl(profile.avatarUrl),
+                      busy: _matching.contains(profile.userId),
+                      onOpen: () => _openProfile(profile),
+                      onMatch: () => _match(profile),
+                    ),
+                  ),
+                  _PagedList<Map<String, dynamic>>(
+                    key: const PageStorageKey<String>('matches'),
+                    pager: _matches,
+                    controller: _matchesScroll,
+                    visible: _showMatch,
+                    emptyMessage: 'No matches yet.',
+                    noResultsMessage: _query.trim().isEmpty
+                        ? null
+                        : 'None of your matches match "${_query.trim()}".',
+                    onRefresh: _refresh,
+                    onRetry: _loadMoreMatches,
+                    itemBuilder: (Map<String, dynamic> match) => _RawMatchTile(
+                      match: match,
+                      imageUrl: _apiService.resolveMediaUrl(
+                          _read(match, <String>['avatar_url'])),
+                      onTap: () =>
+                          _openProfile(Profile.fromJson(match), isMatch: true),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchField extends StatelessWidget {
+  const _SearchField({
+    required this.controller,
+    required this.query,
+    required this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final String query;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: TextField(
+        key: const Key('matches-search'),
+        controller: controller,
+        onChanged: onChanged,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Search by name or location',
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: query.isEmpty
+              ? null
+              : IconButton(
+                  key: const Key('matches-search-clear'),
+                  tooltip: 'Clear search',
+                  icon: const Icon(Icons.close),
+                  onPressed: () {
+                    controller.clear();
+                    onChanged('');
+                  },
+                ),
+          isDense: true,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
         ),
       ),
     );
@@ -327,11 +481,20 @@ class _PagedList<T> extends StatelessWidget {
     required this.onRefresh,
     required this.onRetry,
     required this.itemBuilder,
+    this.visible,
+    this.noResultsMessage,
   });
 
   final _Pager<T> pager;
   final ScrollController controller;
   final String emptyMessage;
+
+  /// Which loaded rows to show (search, already-matched); null shows all.
+  /// When few rows are shown, more pages load until the screen fills.
+  final bool Function(T item)? visible;
+
+  /// Shown instead of [emptyMessage] when a search hides every row.
+  final String? noResultsMessage;
   final Future<void> Function() onRefresh;
   final Future<void> Function() onRetry;
   final Widget Function(T item) itemBuilder;
@@ -343,7 +506,10 @@ class _PagedList<T> extends StatelessWidget {
     // its first page arrived): ask for the next one once it is on screen.
     if (pager.hasMore && !pager.loading && error == null && !pager.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (controller.hasClients && controller.position.maxScrollExtent <= 0 && pager.hasMore && !pager.loading) {
+        if (controller.hasClients &&
+            controller.position.maxScrollExtent <= 0 &&
+            pager.hasMore &&
+            !pager.loading) {
           onRetry();
         }
       });
@@ -354,6 +520,10 @@ class _PagedList<T> extends StatelessWidget {
     if (pager.isEmpty && error != null) {
       return _ErrorPanel(message: error, onRetry: onRetry);
     }
+    final visible = this.visible;
+    final items = visible == null
+        ? pager.items
+        : pager.items.where(visible).toList(growable: false);
     return RefreshIndicator(
       onRefresh: onRefresh,
       child: ListView.builder(
@@ -361,15 +531,17 @@ class _PagedList<T> extends StatelessWidget {
         physics: const AlwaysScrollableScrollPhysics(),
         // Bottom padding keeps the last row clear of the Invite button.
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 80),
-        itemCount: pager.items.length + 1,
+        itemCount: items.length + 1,
         itemBuilder: (BuildContext context, int index) {
-          if (index < pager.items.length) {
-            return itemBuilder(pager.items[index]);
+          if (index < items.length) {
+            return itemBuilder(items[index]);
           }
           if (pager.loading) {
             return const Padding(
               padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator(key: Key('matches-loading-more'))),
+              child: Center(
+                  child: CircularProgressIndicator(
+                      key: Key('matches-loading-more'))),
             );
           }
           if (error != null) {
@@ -381,8 +553,12 @@ class _PagedList<T> extends StatelessWidget {
               ),
             );
           }
-          if (pager.isEmpty) {
-            return _EmptyMessage(message: emptyMessage);
+          if (items.isEmpty && !pager.hasMore) {
+            return _EmptyMessage(
+              message: pager.isEmpty
+                  ? emptyMessage
+                  : noResultsMessage ?? emptyMessage,
+            );
           }
           return const SizedBox(height: 8);
         },

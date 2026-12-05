@@ -398,7 +398,7 @@ class _NotificationSettingsSheetState extends State<_NotificationSettingsSheet> 
       },
       onError: (Object error) {
         if (mounted) {
-          setState(() => _error = error.toString());
+          setState(() => _error = friendlyErrorMessage(error));
         }
       },
     );

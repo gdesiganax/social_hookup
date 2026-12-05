@@ -26,3 +26,7 @@ Future<bool> openPaymentUrl(String url) async {
     return false;
   }
 }
+
+/// Opens any https link (e.g. the app download page) in the device browser.
+/// Same behaviour as [openPaymentUrl].
+Future<bool> openExternalUrl(String url) => openPaymentUrl(url);
