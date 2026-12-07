@@ -347,6 +347,7 @@ class _BalanceGrid extends StatelessWidget {
       ('Pending withdrawal', 'pending_withdrawal', 'Requested, awaiting payout'),
       ('Held for transport', 'held_transport', 'Fares you paid, held until arrival'),
       ('Gift balance', 'gift_balance', 'Convert to cash to withdraw'),
+      ('Pending upload sales', 'pending_sales', 'You get ${formatNaira(_num(wallet['pending_sales_payout']))} after 30 days'),
       ('Total funded', 'total_funded', 'Successful top-ups'),
       ('Total withdrawn', 'total_withdrawn', 'Paid withdrawals'),
     ];

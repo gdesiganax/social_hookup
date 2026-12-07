@@ -2,11 +2,14 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/location_catalog.dart';
+import '../models/paid_media.dart';
 import '../models/profile.dart';
 import '../models/user.dart';
 import '../services/api_service.dart';
 import '../services/post_media_picker.dart';
+import 'my_uploads_screen.dart';
 import '../widgets/location_picker.dart';
+import '../widgets/profile_verification.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/shell_menu.dart';
 
@@ -88,6 +91,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _uploadingPhoto = false;
   String? _photoError;
 
+  /// Identity verification (null = never submitted) and selling rules.
+  VerificationInfo? _verification;
+  bool _verificationLoading = true;
+  SellerStatus? _sellerStatus;
+
   /// null until loaded (or when the server has no wallet privacy setting).
   bool? _showWalletBalance;
   bool _savingWalletPrivacy = false;
@@ -96,6 +104,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void initState() {
     super.initState();
     _profileFuture = _loadProfile();
+    _loadVerification();
     _loadWalletPrivacy();
     _loadLocation();
     _loadInterests();
@@ -110,6 +119,52 @@ class _ProfileScreenState extends State<ProfileScreen> {
     } on ApiException catch (error) {
       debugPrint('Wallet privacy unavailable: $error');
     }
+  }
+
+  Future<void> _loadVerification() async {
+    try {
+      final verification = await _apiService.myVerification(widget.token);
+      if (mounted) {
+        setState(() => _verification = verification);
+      }
+    } on ApiException catch (error) {
+      debugPrint('Verification unavailable: $error');
+    } finally {
+      if (mounted) {
+        setState(() => _verificationLoading = false);
+      }
+    }
+    try {
+      final seller = await _apiService.sellerStatus(widget.token);
+      if (mounted) {
+        setState(() => _sellerStatus = seller);
+      }
+    } on ApiException catch (error) {
+      debugPrint('Seller status unavailable: $error');
+    }
+  }
+
+  Future<void> _openVerification() async {
+    final submitted = await showVerificationSheet(
+      context: context,
+      apiService: _apiService,
+      token: widget.token,
+      previous: _verification,
+      defaultCity: _cityController.text.trim(),
+      pickDocument: widget.pickImage,
+    );
+    if (submitted != null && mounted) {
+      setState(() => _verification = submitted);
+      _showMessage('Verification submitted. An admin will review your NIN document.');
+    }
+  }
+
+  void _openUploads() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MyUploadsScreen(token: widget.token, apiService: _apiService),
+      ),
+    );
   }
 
   Future<void> _loadLocation() async {
@@ -532,6 +587,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     widget.user.email,
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
+                ),
+                const SizedBox(height: 16),
+                VerificationSection(
+                  verification: _verification,
+                  loading: _verificationLoading,
+                  onVerify: _openVerification,
+                ),
+                const SizedBox(height: 12),
+                ProfileTipsCard(
+                  profile: profile,
+                  verified: _verification?.isVerified ?? false,
+                  keepPercent: (100 - (_sellerStatus?.commissionPercent ?? 10)).round(),
+                  onOpenUploads: _openUploads,
+                  onOpenRecentVideos: ShellScope.maybeOf(context)?.openRecentVideos,
                 ),
                 const SizedBox(height: 20),
                 TextFormField(

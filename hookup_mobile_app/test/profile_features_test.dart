@@ -278,7 +278,7 @@ void main() {
       required int uploadStatus,
       required Future<PickedPostImage?> Function() pick,
     }) async {
-      tester.view.physicalSize = const Size(412, 1400);
+      tester.view.physicalSize = const Size(412, 2400);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final requests = <http.Request>[];

@@ -5,6 +5,7 @@ import '../services/api_service.dart';
 import '../widgets/profile_status.dart';
 import '../widgets/app_network_image.dart';
 import '../widgets/inline_video.dart';
+import '../widgets/paid_media_widgets.dart';
 import '../widgets/shell_menu.dart';
 
 /// Opens member [userId]'s profile from a photo tapped elsewhere (a post,
@@ -302,6 +303,15 @@ class _MemberProfileScreenState extends State<MemberProfileScreen> {
               );
             },
           ),
+          // Locked private uploads this member sells (hidden when none).
+          if (_canMessage)
+            ExclusiveUploadsSection(
+              apiService: _apiService,
+              token: widget.token,
+              sellerId: profile.userId,
+              sellerName: profile.displayName,
+              viewerId: widget.currentUserId,
+            ),
           const SizedBox(height: 22),
           Text(
             'Public media',

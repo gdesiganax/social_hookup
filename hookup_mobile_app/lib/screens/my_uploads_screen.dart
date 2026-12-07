@@ -1,9 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../models/paid_media.dart';
 import '../services/api_service.dart';
 import '../services/server_time.dart';
 import '../widgets/app_network_image.dart';
 import '../widgets/inline_video.dart';
+import '../widgets/paid_media_widgets.dart';
 import '../widgets/share_media_sheet.dart';
 
 /// Every image and video the signed-in member uploaded (public and private),
@@ -37,6 +39,9 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
   bool _loadingMore = false;
   bool _hasMore = true;
   String? _error;
+
+  /// Selling rules for this member, loaded the first time they sell.
+  SellerStatus? _seller;
 
   @override
   void initState() {
@@ -175,6 +180,99 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
     }
   }
 
+  void _replace(int id, Map<String, dynamic> updated) {
+    final index = _items.indexWhere((Map<String, dynamic> r) => _id(r) == id);
+    if (index >= 0) {
+      _items[index] = <String, dynamic>{..._items[index], ...updated};
+    }
+  }
+
+  /// Verified members who accepted the ownership warning can price a
+  /// private upload. Every rule is enforced again by the server.
+  Future<void> _sell(Map<String, dynamic> item) async {
+    final id = _id(item);
+    setState(() => _busy.add(id));
+    try {
+      var status = _seller ?? await _api.sellerStatus(widget.token);
+      _seller = status;
+      if (!mounted) {
+        return;
+      }
+      if (!status.available) {
+        _show('Selling uploads is not available yet.');
+        return;
+      }
+      if (!status.verified) {
+        await showDialog<void>(
+          context: context,
+          builder: (BuildContext context) => AlertDialog(
+            key: const Key('sell-needs-verification'),
+            icon: const Icon(Icons.verified_user_outlined, color: Color(0xFFE91E63), size: 34),
+            title: const Text('Verify your profile first'),
+            content: Text(status.verificationStatus == 'pending'
+                ? 'Your verification is still being reviewed. You can sell private uploads once it is approved.'
+                : 'Only verified members can sell private uploads. Open your Profile and tap "Verify my profile" to submit your details.'),
+            actions: <Widget>[
+              FilledButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')),
+            ],
+          ),
+        );
+        return;
+      }
+      if (!status.acknowledged) {
+        final accepted = await showContentOwnershipWarning(
+          context,
+          commissionPercent: status.commissionPercent,
+          accessDays: status.accessDays,
+        );
+        if (!accepted || !mounted) {
+          return;
+        }
+        status = await _api.acknowledgePaidMediaTerms(token: widget.token, termsVersion: status.termsVersion);
+        _seller = status;
+        if (!mounted) {
+          return;
+        }
+      }
+      final price = await showSetPriceDialog(context, status: status, currentPrice: _price(item));
+      if (price == null || !mounted) {
+        return;
+      }
+      final updated = await _api.setMediaPrice(token: widget.token, id: id, price: price);
+      if (mounted) {
+        setState(() => _replace(id, updated));
+        _show('Now selling for ${formatNaira(price)}. Buyers get ${status.accessDays} days of access; '
+            'your earnings are released ${status.accessDays} days after each sale.');
+      }
+    } on ApiException catch (error) {
+      _show(error.message);
+    } finally {
+      if (mounted) {
+        setState(() => _busy.remove(id));
+      }
+    }
+  }
+
+  Future<void> _stopSelling(Map<String, dynamic> item) async {
+    final id = _id(item);
+    setState(() => _busy.add(id));
+    try {
+      final updated = await _api.setMediaPrice(token: widget.token, id: id, price: null);
+      if (mounted) {
+        setState(() => _replace(id, updated));
+        _show('No longer for sale. It stays private. Members who already paid keep access until it expires.');
+      }
+    } on ApiException catch (error) {
+      _show(error.message);
+    } finally {
+      if (mounted) {
+        setState(() => _busy.remove(id));
+      }
+    }
+  }
+
+  static double? _price(Map<String, dynamic> item) => double.tryParse('${item['price'] ?? ''}');
+
   Future<void> _delete(Map<String, dynamic> item) async {
     final isVideo = item['media_type'] == 'video';
     final confirmed = await showDialog<bool>(
@@ -182,6 +280,8 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
       builder: (BuildContext context) => AlertDialog(
         title: Text('Delete this ${isVideo ? 'video' : 'photo'}?'),
         content: Text('It will be removed from your profile${isVideo ? ' and from Recent Videos' : ''}. '
+            '${item['is_protected'] == true ? 'Members who bought it and still have access will be refunded in full, '
+                'and your pending earnings from them are cancelled. ' : ''}'
             'This cannot be undone.'),
         actions: <Widget>[
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
@@ -199,7 +299,7 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
     final id = _id(item);
     setState(() => _busy.add(id));
     try {
-      await _api.deleteProfileMedia(token: widget.token, id: id);
+      final refunded = await _api.deleteProfileMedia(token: widget.token, id: id);
       if (!mounted) {
         return;
       }
@@ -209,7 +309,8 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
         // One fewer row on the server: keep the next page's offset right.
         _offset = _offset > 0 ? _offset - 1 : 0;
       });
-      _show('${isVideo ? 'Video' : 'Photo'} deleted.');
+      _show('${isVideo ? 'Video' : 'Photo'} deleted.'
+          '${refunded > 0 ? ' $refunded buyer${refunded == 1 ? ' was' : 's were'} refunded.' : ''}');
     } on ApiException catch (error) {
       _show(error.message);
     } finally {
@@ -311,6 +412,16 @@ class _MyUploadsScreenState extends State<MyUploadsScreen> {
             busy: _busy.contains(_id(item)),
             onEdit: () => _edit(item),
             onDelete: () => _delete(item),
+            onSell: () => _sell(item),
+            onStopSelling: () => _stopSelling(item),
+            protectedMedia: item['is_protected'] == true
+                ? ProtectedMedia(
+                    apiService: _api,
+                    token: widget.token,
+                    mediaId: _id(item),
+                    isVideo: item['media_type'] == 'video',
+                  )
+                : null,
           );
         },
       ),
@@ -326,6 +437,9 @@ class _UploadCard extends StatelessWidget {
     required this.busy,
     required this.onEdit,
     required this.onDelete,
+    this.onSell,
+    this.onStopSelling,
+    this.protectedMedia,
   });
 
   final Map<String, dynamic> item;
@@ -333,6 +447,11 @@ class _UploadCard extends StatelessWidget {
   final bool busy;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
+  final VoidCallback? onSell;
+  final VoidCallback? onStopSelling;
+
+  /// Shown instead of [mediaUrl] for files in protected (paid) storage.
+  final Widget? protectedMedia;
 
   @override
   Widget build(BuildContext context) {
@@ -341,13 +460,18 @@ class _UploadCard extends StatelessWidget {
     final caption = '${item['caption'] ?? ''}'.trim();
     final isPrivate = item['visibility'] == 'private';
     final uploaded = parseServerTime(item['created_at']);
+    final price = double.tryParse('${item['price'] ?? ''}');
+    final moderation = '${item['moderation_status'] ?? 'active'}';
+    final protectedMedia = this.protectedMedia;
     return Card(
       margin: const EdgeInsets.only(bottom: 14),
       clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (isVideo)
+          if (protectedMedia != null)
+            protectedMedia
+          else if (isVideo)
             InlineVideo(url: mediaUrl)
           else
             AspectRatio(aspectRatio: 4 / 3, child: AppNetworkImage(url: mediaUrl)),
@@ -375,6 +499,22 @@ class _UploadCard extends StatelessWidget {
                             avatar: Icon(isPrivate ? Icons.lock_outline : Icons.public, size: 16),
                             label: Text(isPrivate ? 'Private' : 'Public'),
                           ),
+                          if (price != null)
+                            Chip(
+                              key: Key('upload-price-$id'),
+                              visualDensity: VisualDensity.compact,
+                              backgroundColor: const Color(0xFFFCE4EC),
+                              avatar: const Icon(Icons.sell_outlined, size: 16, color: Color(0xFFE91E63)),
+                              label: Text('For sale - ${formatNaira(price)}'),
+                            ),
+                          if (moderation != 'active')
+                            Chip(
+                              key: Key('upload-moderation-$id'),
+                              visualDensity: VisualDensity.compact,
+                              backgroundColor: const Color(0xFFFDECEA),
+                              avatar: const Icon(Icons.flag_outlined, size: 16, color: Color(0xFFB3261E)),
+                              label: Text(moderation == 'removed' ? 'Removed by moderators' : 'Under review'),
+                            ),
                           if (uploaded != null)
                             Text(formatDateTime(uploaded),
                                 style: const TextStyle(fontSize: 12, color: Color(0xFF6B5961))),
@@ -391,14 +531,41 @@ class _UploadCard extends StatelessWidget {
                 else
                   PopupMenuButton<String>(
                     key: Key('upload-menu-$id'),
-                    tooltip: 'Edit or delete',
-                    onSelected: (String value) => value == 'edit' ? onEdit() : onDelete(),
-                    itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
+                    tooltip: 'Edit, sell or delete',
+                    onSelected: (String value) {
+                      switch (value) {
+                        case 'edit':
+                          onEdit();
+                        case 'sell':
+                          onSell?.call();
+                        case 'stop':
+                          onStopSelling?.call();
+                        default:
+                          onDelete();
+                      }
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      const PopupMenuItem<String>(
                         value: 'edit',
                         child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Edit')),
                       ),
-                      PopupMenuItem<String>(
+                      // Only private uploads can be sold; keeping them free is the default.
+                      if (isPrivate && moderation == 'active' && onSell != null)
+                        PopupMenuItem<String>(
+                          key: Key('upload-sell-$id'),
+                          value: 'sell',
+                          child: ListTile(
+                            leading: const Icon(Icons.sell_outlined),
+                            title: Text(price == null ? 'Sell this upload' : 'Change price'),
+                          ),
+                        ),
+                      if (price != null && onStopSelling != null)
+                        PopupMenuItem<String>(
+                          key: Key('upload-stop-selling-$id'),
+                          value: 'stop',
+                          child: const ListTile(leading: Icon(Icons.money_off), title: Text('Stop selling')),
+                        ),
+                      const PopupMenuItem<String>(
                         value: 'delete',
                         child: ListTile(leading: Icon(Icons.delete_outline), title: Text('Delete')),
                       ),

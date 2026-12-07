@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
 import '../models/location_catalog.dart';
+import '../models/paid_media.dart';
 import '../models/profile.dart';
 import '../models/transport_payment.dart';
 import '../models/user.dart';
@@ -905,13 +906,195 @@ class ApiService {
   }
 
   /// Deletes one of your uploads (owner only, enforced by the server).
-  Future<void> deleteProfileMedia({required String token, required int id}) async {
+  /// Returns how many buyers of a paid upload were refunded because their
+  /// access had not expired yet.
+  Future<int> deleteProfileMedia({required String token, required int id}) async {
     final uri = _buildUri(
       _ensureEndpoint('profile_media.php'),
       _queryWithToken(<String, String?>{'id': id.toString()}, token),
     );
     final response = await _send(() => _client.delete(uri, headers: _headers(token)));
-    _asObject(_decodeJson(response));
+    final json = _asObject(_decodeJson(response));
+    return int.tryParse('${json['refunded_purchases'] ?? 0}') ?? 0;
+  }
+
+  // --- Profile verification (same form and rules as the website) ---------
+
+  /// The member's own verification, or null when never submitted.
+  Future<VerificationInfo?> myVerification(String token) async {
+    final json = await _getJson(
+      'user_verifications.php',
+      query: const <String, String?>{'action': 'mine'},
+      token: token,
+    );
+    final data = json['data'];
+    return data is Map ? VerificationInfo.fromJson(Map<String, dynamic>.from(data)) : null;
+  }
+
+  /// Submits (or resubmits) phone, address, 11-digit NIN and the NIN
+  /// document for admin review.
+  Future<VerificationInfo> submitVerification({
+    required String token,
+    required String phoneNumber,
+    required String addressLine,
+    required String city,
+    required String state,
+    required String ninNumber,
+    required Uint8List documentBytes,
+    required String documentName,
+    required String documentMimeType,
+  }) async {
+    final json = await _postMultipart(
+      'user_verifications.php',
+      query: const <String, String?>{'action': 'submit'},
+      token: token,
+      fields: <String, String>{
+        'phone_number': phoneNumber.trim(),
+        'address_line': addressLine.trim(),
+        'city': city.trim(),
+        'state': state.trim(),
+        'nin_number': ninNumber.trim(),
+      },
+      fileField: 'nin_document',
+      fileBytes: documentBytes,
+      filename: documentName,
+      mimeType: documentMimeType,
+    );
+    return VerificationInfo.fromJson(_dataObject(json));
+  }
+
+  // --- Paid private uploads ---------------------------------------------
+
+  /// Whether the member can sell: verification, warning accepted, fee.
+  Future<SellerStatus> sellerStatus(String token) async {
+    final json = await _getJson(
+      'profile_media.php',
+      query: const <String, String?>{'action': 'seller_status'},
+      token: token,
+    );
+    return SellerStatus.fromJson(_dataObject(json));
+  }
+
+  /// Records that the member accepted the content ownership warning.
+  Future<SellerStatus> acknowledgePaidMediaTerms({
+    required String token,
+    required String termsVersion,
+  }) async {
+    final json = await _postJson(
+      'profile_media.php',
+      query: const <String, String?>{'action': 'acknowledge_terms'},
+      token: token,
+      body: <String, dynamic>{'accept': true, 'terms_version': termsVersion},
+    );
+    return SellerStatus.fromJson(_dataObject(json));
+  }
+
+  /// Puts a price on one of your private uploads; null stops selling it.
+  Future<Map<String, dynamic>> setMediaPrice({
+    required String token,
+    required int id,
+    required double? price,
+  }) async {
+    final json = await _postJson(
+      'profile_media.php',
+      query: <String, String?>{'action': 'set_price', 'id': id.toString()},
+      token: token,
+      body: <String, dynamic>{'price': price},
+    );
+    return _dataObject(json);
+  }
+
+  /// [userId]'s uploads the member can unlock (or already unlocked).
+  Future<List<PaidMediaItem>> mediaForSale({
+    required String token,
+    required int userId,
+  }) async {
+    final rows = await fetchRawArray(
+      'profile_media.php',
+      query: <String, String?>{'action': 'for_sale', 'user_id': userId.toString()},
+      token: token,
+    );
+    return rows.map(PaidMediaItem.fromJson).toList(growable: false);
+  }
+
+  /// Buys 30 days of access from the wallet. [idempotencyKey] makes a
+  /// repeated tap return the first purchase instead of charging twice.
+  Future<MediaPurchase> purchaseMedia({
+    required String token,
+    required int id,
+    required double expectedPrice,
+    required String idempotencyKey,
+  }) async {
+    final json = await _postJson(
+      'profile_media.php',
+      query: <String, String?>{'action': 'purchase', 'id': id.toString()},
+      token: token,
+      body: <String, dynamic>{
+        'expected_price': expectedPrice,
+        'idempotency_key': idempotencyKey,
+      },
+    );
+    return MediaPurchase.fromJson(_dataObject(json));
+  }
+
+  /// A short-lived URL, signed for this member, to view an upload they may
+  /// see. The server checks access and expiry again on every request.
+  Future<MediaAccess> mediaAccess({required String token, required int id}) async {
+    final json = await _getJson(
+      'profile_media.php',
+      query: <String, String?>{'action': 'access', 'id': id.toString()},
+      token: token,
+    );
+    final access = MediaAccess.fromJson(_dataObject(json));
+    if (access.url.isEmpty) {
+      throw const ApiException(ApiException.unexpectedResponseMessage);
+    }
+    return MediaAccess(
+      url: resolveMediaUrl(access.url),
+      expiresAt: access.expiresAt,
+      accessUntil: access.accessUntil,
+    );
+  }
+
+  /// A short-lived download link for an upload the member bought and can
+  /// still access. The server refuses everyone else (owners included).
+  Future<String> mediaDownloadUrl({required String token, required int id}) async {
+    final json = await _getJson(
+      'profile_media.php',
+      query: <String, String?>{'action': 'download', 'id': id.toString()},
+      token: token,
+    );
+    final url = '${_dataObject(json)['url'] ?? ''}';
+    if (url.isEmpty) {
+      throw const ApiException(ApiException.unexpectedResponseMessage);
+    }
+    return resolveMediaUrl(url);
+  }
+
+  /// Report reasons offered by the server.
+  Future<List<Map<String, dynamic>>> mediaReportCategories(String token) {
+    return fetchRawArray(
+      'profile_media.php',
+      query: const <String, String?>{'action': 'report_categories'},
+      token: token,
+    );
+  }
+
+  /// Reports an upload to the moderators. Returns true when it is now hidden
+  /// pending review.
+  Future<bool> reportMedia({
+    required String token,
+    required int id,
+    required String category,
+    String reason = '',
+  }) async {
+    final json = await _postJson(
+      'profile_media.php',
+      query: <String, String?>{'action': 'report', 'id': id.toString()},
+      token: token,
+      body: <String, dynamic>{'category': category, 'reason': reason.trim()},
+    );
+    return _dataObject(json)['under_review'] == true;
   }
 
   /// Public videos shared in the last 24 hours, newest first. Pass the
